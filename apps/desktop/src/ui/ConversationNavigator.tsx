@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { ConversationTurn } from "./ConversationPanel";
+import { activeTurnId, isScrolledToBottom } from "./conversation-navigation";
 
 /** 只导航当前已展示的轮次，不创建会话，也不改变 Host 的任务选择。 */
 export function ConversationNavigator({
@@ -25,12 +26,17 @@ export function ConversationNavigator({
       frame = 0;
       const readingLine = scroller.getBoundingClientRect().top + 80;
       const articles = Array.from(content.querySelectorAll<HTMLElement>("[data-turn-id]"));
-      let current = articles[0];
-      for (const article of articles) {
-        if (article.getBoundingClientRect().top > readingLine) break;
-        current = article;
-      }
-      setActiveId(current?.dataset.turnId ?? "");
+      // 末尾短消息的顶边永远越不过阅读线，必须显式区分“已滚到底”，
+      // 否则高亮会停在一个较早的轮次上（滚到底却仍显示倒数第三格）。
+      setActiveId(
+        activeTurnId(
+          articles.map((article) => ({
+            id: article.dataset.turnId ?? "",
+            top: article.getBoundingClientRect().top,
+          })),
+          { readingLine, scrolledToBottom: isScrolledToBottom(scroller) },
+        ),
+      );
     };
     const schedule = () => {
       if (!frame) frame = requestAnimationFrame(measure);

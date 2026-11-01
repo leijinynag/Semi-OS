@@ -730,6 +730,14 @@
   - 已查看桌面/窄屏截图：`/tmp/semios-navigation-preview/` 和
     `/tmp/semios-navigation-shots/`；无横向溢出，测试页 favicon 404。
   - 未做独立视觉评审，原生长期使用体验仍待用户 review；未提交。
+  - 修正（滚动到底高亮卡住）：原判定只取“顶边越过阅读线”的最后一条，
+    末尾短消息在滚到底后顶边仍低于阅读线，导致高亮停在倒数第三格。
+    抽出 `conversation-navigation.ts` 的 `activeTurnId()` 与
+    `isScrolledToBottom()`：已滚到底直接取最后一条；底部判定要求内容
+    真实溢出（否则不可滚动会被误判成已到底），带 1px 容差。
+    验证：`node --experimental-strip-types --test` 新增 4 个用例（含
+    “滚到底后停在倒数第三格”回归用例），desktop 全部 65 个测试通过，
+    `pnpm check` exit=0。
 
 - [x] **PV.25 单 Session 历史展示与隐藏主区滚动条**
   - 左侧固定一个“默认会话”，普通消息和 TaskRun 不再生成 Session 条目；
