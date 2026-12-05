@@ -8,6 +8,7 @@ import {
 } from "@semi-os/protocol";
 import { VoicePlayer } from "./voice-player.ts";
 import { PcmRecorder } from "./pcm-recorder.ts";
+import { debugInfo } from "../ui/debug-log.ts";
 import { spokenPrefix, validateWords, type SpeechWord } from "./speech-sync.ts";
 import type { PlaybackEvent } from "./voice-player.ts";
 
@@ -136,7 +137,7 @@ export class VoiceClient {
       // 录音与播放使用独立上下文，避免输入设备启动/关闭改变播放出口。
       // 播放仍由唯一 VoicePlayer 持有，不新增窗口级播放器。
       onDiagnostics: (diagnostics, token) => {
-        console.info("麦克风采集质量", diagnostics);
+        debugInfo("麦克风采集质量", diagnostics);
         const turn = this.#turns.get(token);
         if (turn) turn.silent = diagnostics.rms < 0.00005 && diagnostics.peak < 0.001;
       },
@@ -270,7 +271,7 @@ export class VoiceClient {
         this.#deviceReady = true;
         const input = stream.getAudioTracks?.()[0]?.getSettings?.();
         if (input)
-          console.info("麦克风设备参数", {
+          debugInfo("麦克风设备参数", {
             sampleRateHz: input.sampleRate,
             channelCount: input.channelCount,
             echoCancellation: input.echoCancellation,
@@ -783,7 +784,17 @@ export class VoiceClient {
         this.#update({ assistantText: message.payload.summary });
     } else if (message.kind === "voice.turn.completed") {
       this.#generated = true;
-      if (!this.#player.busy) this.#update({ state: this.#playbackFailed ? "error" : "idle" });
+      if (!this.#player.busy) {
+        // 无 TTS 音频的静默文字模式下不会有 voice.audio.completed 来推进全文；
+        // 此处只在播放器空闲时补齐 assistantText，避免有声播放时提前把完整摘要
+        // 覆盖到逐字同步的 revealed 文本上。
+        this.#update({
+          state: this.#playbackFailed ? "error" : "idle",
+          ...(this.#summary && this.#snapshot.assistantText !== this.#summary
+            ? { assistantText: this.#summary }
+            : {}),
+        });
+      }
     } else if (message.kind === "voice.audio.chunk") {
       if (this.#playbackFailed) return;
       if (
@@ -917,7 +928,7 @@ export class VoiceClient {
 
   /** 只输出轮次 ID 和数值耗时，不记录转写、音频、报告或 Provider 凭证。 */
   #logTiming(stage: string, durationMs: number, requestId = this.#requestId): void {
-    console.info("语音阶段耗时", {
+    debugInfo("语音阶段耗时", {
       requestId,
       stage,
       durationMs: Math.max(0, Math.round(durationMs)),

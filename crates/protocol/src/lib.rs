@@ -173,10 +173,8 @@ pub fn validate_envelope(envelope: &Envelope) -> Result<(), ProtocolValidationEr
             | Envelope::Event { payload, .. } => payload,
             Envelope::Error { .. } => unreachable!("error envelopes are excluded above"),
         };
-        if matches!(
-            kind.as_str(),
-            "workflow.request" | "research.persist" | "desktop.request"
-        ) && payload["operationId"].as_str() != Some(request_id.0.as_str())
+        if matches!(kind.as_str(), "workflow.request" | "research.persist")
+            && payload["operationId"].as_str() != Some(request_id.0.as_str())
         {
             return Err(ProtocolValidationError {
                 code: "invalid_payload",

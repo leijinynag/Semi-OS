@@ -2,12 +2,11 @@
 import type { EnvelopeContext, JsonValue } from "../envelope.ts";
 import type { RequestId } from "@semi-os/shared";
 export type RequestPayloads = {
-"desktop.result": { "operationId": string; "result": { "status": "observed" | "verified" | "failure" | "needs_user" | "unknown"; "summary": string; "leaseGeneration": number; "observation"?: { "version": string; "observedAtMs": number; "bundleId": string; "processId": number; "windowId": string; "title": string; "elements": Array<{ "reference": string; "role": string; "label": string; "value"?: string; "valueTruncated": boolean; "focused": boolean; "enabled": boolean; "sensitive": boolean; "actions": Array<"press" | "set_value" | "focus" | "scroll">; "bounds"?: { "x": number; "y": number; "width": number; "height": number }; "depth": number }>; "truncated": boolean }; "evidence"?: string }; "permissions"?: { "accessibility": "granted" | "denied" | "not_determined" | "restricted" | "unavailable"; "screenRecording": "granted" | "denied" | "not_determined" | "restricted" | "unavailable"; "microphone": "granted" | "denied" | "not_determined" | "restricted" | "unavailable"; "inputMonitoring": "granted" | "denied" | "not_determined" | "restricted" | "unavailable"; "takeoverDetection": boolean; "visualFallback": { "status": "available" | "needs_user" | "unavailable"; "reason": string }; "checkedAtMs": number } };
 "health.check": { "includeCapabilities"?: boolean } | null;
-"voice.turn.start": { "sessionId": string; "taskId": string; "cwd": string; "mimeType": string; "sampleRateHz"?: number; "action"?: "prompt" | "steer" | "follow_up"; "memoryContext"?: string };
+"voice.turn.start": { "sessionId": string; "taskId": string; "cwd": string; "mimeType": string; "sampleRateHz"?: number; "action"?: "prompt" | "steer" | "follow_up"; "memoryContext"?: string; "workspaceId"?: string; "applicationId"?: string; "skillId"?: string; "sessionCheckpoint"?: { "sessionId": string; "sequence": number; "data": { [key: string]: JsonValue } } };
 "voice.audio.append": { "sequence": number; "audioBase64": string };
 "voice.turn.commit": { "lastSequence": number };
-"voice.text.submit": { "sessionId": string; "taskId": string; "cwd": string; "text": string; "action"?: "prompt" | "steer" | "follow_up"; "memoryContext"?: string };
+"voice.text.submit": { "sessionId": string; "taskId": string; "cwd": string; "text": string; "action"?: "prompt" | "steer" | "follow_up"; "memoryContext"?: string; "workspaceId"?: string; "applicationId"?: string; "skillId"?: string; "sessionCheckpoint"?: { "sessionId": string; "sequence": number; "data": { [key: string]: JsonValue } } };
 "voice.interrupt": { "taskId": string; "mode": "pause" | "cancel" | "steer"; "text"?: string };
 "voice.session.dispose": { "sessionId": string };
 "workflow.control": { "workflowId": string; "sessionId": string; "action": "approved" | "rejected" | "needs_revision" | "pause" | "resume" | "resume_coordinator" | "cancel" | "observe" | "reconcile_application" | "answer_decision"; "requestId"?: string };
@@ -21,6 +20,7 @@ export type RequestPayloads = {
 "research.confirmation.required": { "taskId": string };
 "research.persisted": { "operationId": string; "ok": boolean; "value"?: JsonValue; "error"?: string | null };
 "memory.candidate.result": { "operationId": string; "memoryId"?: string; "status": "accepted" | "stored" | "duplicate" | "rejected"; "reason"?: string | null; "existingId"?: string };
+"memory.context.resolved": { "operationId": string; "memoryContext"?: string | null; "error"?: string | null };
 "browser.login.open": { "url"?: string };
 "browser.session.resume": { "resumeId": string; "sessionId": string; "taskId": string; "mode": "takeover" | "claim" };
 "browser.session.inspect": { [key: string]: JsonValue };
@@ -30,7 +30,6 @@ export type RequestMessage = { [K in keyof RequestPayloads]: EnvelopeContext & {
 protocolVersion: 1; requestId: RequestId; direction: "request"; kind: K; payload: RequestPayloads[K]
 } }[keyof RequestPayloads];
 export type ResponsePayloads = {
-"desktop.acknowledged": { "operationId": string; "ok": boolean; "value"?: JsonValue; "error"?: string | null };
 "health.ready": { "pid": number; "worker"?: string };
 "voice.session.disposed": { "sessionId": string };
 "voice.text.accepted": { "accepted": true };
@@ -45,6 +44,7 @@ export type ResponsePayloads = {
 "research.confirmation.announced": { "accepted": true };
 "research.acknowledged": { "accepted": true };
 "memory.candidate.received": { "accepted": true };
+"memory.context.received": { "accepted": true };
 "browser.login.accepted": { "accepted": true };
 "browser.session.resume.accepted": { "accepted": true };
 "browser.session.snapshot": null | { "resumeId": string; "sessionId": string; "taskId": string; "status": "waiting_user" | "resuming" | "resumed" | "failed" | "cancelled"; "message": string };
@@ -56,10 +56,10 @@ protocolVersion: 1; requestId: RequestId; direction: "response"; kind: K; payloa
 } }[keyof ResponsePayloads];
 export type EventPayloads = {
 "browser.session.state": { "resumeId": string; "sessionId": string; "taskId": string; "status": "waiting_user" | "resuming" | "resumed" | "failed" | "cancelled"; "message": string };
-"desktop.cancelled": { "operationId": string; "taskId": string };
-"desktop.request": { "operationId": string; "taskId": string; "attemptId": string; "inputJson": string; "inputDigest": string; "approvalId"?: string; "action": { "kind": "observe" } | { "kind": "click" | "focus_window"; "version": string; "reference": string } | { "kind": "type"; "version": string; "reference": string; "text": string } | { "kind": "key"; "version": string; "reference": string; "key": "return" | "tab" | "escape" | "space" | "left" | "right" | "up" | "down" | "backspace" | "a" | "c" | "v" | "s" | "z"; "modifiers": Array<"command" | "shift" | "option" | "control"> } | { "kind": "scroll"; "version": string; "reference": string; "direction": "up" | "down" | "left" | "right"; "amount": number } | { "kind": "launch_app"; "bundleId": string } };
 "fixture.echo": { [key: string]: JsonValue };
 "memory.candidate.submit": { "operationId"?: string; "memoryId": string; "recordKind": "pi_session" | "recent_turn" | "current_plan" | "compaction_summary" | "safety_rule" | "tool_boundary" | "confirmation_policy" | "profile" | "preference" | "project_fact" | "application_habit" | "task_summary" | "decision" | "verified_outcome" | "message_evidence" | "task_event_evidence" | "artifact_evidence" | "receipt_evidence" | "workflow_candidate" | "skill_candidate"; "layer": "L0" | "L1" | "L2" | "L3" | "L4" | "L5"; "content": { "kind": "pi_session" | "recent_turn" | "current_plan" | "compaction_summary" | "safety_rule" | "tool_boundary" | "confirmation_policy" | "profile" | "preference" | "project_fact" | "application_habit" | "task_summary" | "decision" | "verified_outcome" | "message_evidence" | "task_event_evidence" | "artifact_evidence" | "receipt_evidence" | "workflow_candidate" | "skill_candidate"; [key: string]: JsonValue }; "scope": { "userId"?: string | null; "workspaceId"?: string | null; "applicationId"?: string | null; "taskId"?: string | null; "skillId"?: string | null }; "confidence": number; "importance": number; "sourceRefs": Array<{ "sourceId"?: string; "kind"?: "task" | "task_event" | "conversation_turn" | "artifact" | "receipt" | "user_entry" | "system" | "pi_session"; "sourceRef": string; "note"?: string | null }>; "conflictTarget": null | { "targetMemoryId": string; "relation"?: "supersedes" | "contradicts" | "consolidates" | "associates" }; "origin": string };
+"voice.session.checkpoint": { "sessionId": string; "sequence": number; "data": { [key: string]: JsonValue } };
+"memory.context.resolve": { "operationId": string; "sessionId": string; "taskId": string; "cwd": string; "text": string; "workspaceId"?: string; "applicationId"?: string; "skillId"?: string };
 "voice.state": { "state": "idle" | "listening" | "transcribing" | "thinking" | "speaking" | "interrupted" | "error" };
 "voice.transcript.partial": { "text": string };
 "voice.transcript.final": { "text": string };

@@ -112,3 +112,62 @@ test("session disposal requires an explicit nonempty session identity", () => {
     assert.throws(() => parseVoiceRequest({ ...request, payload }));
   }
 });
+
+test("accepts workspace, application, skill and trusted session checkpoint", () => {
+  const request: RequestEnvelope = {
+    direction: "request",
+    protocolVersion: 1,
+    requestId: "req_scoped" as RequestId,
+    kind: "voice.text.submit",
+    payload: {
+      sessionId: "session_a",
+      taskId: "task_a",
+      cwd: "/tmp",
+      text: "继续项目",
+      workspaceId: "repo_semi",
+      applicationId: "TextEdit",
+      skillId: "skill_fmt",
+      sessionCheckpoint: {
+        sessionId: "session_a",
+        sequence: 3,
+        data: { runtimeSessionFile: "/tmp/pi/session_a.jsonl" },
+      },
+    },
+  };
+  assert.doesNotThrow(() => parseVoiceRequest(request));
+});
+
+test("rejects malformed scope fields and session checkpoint", () => {
+  const request: RequestEnvelope = {
+    direction: "request",
+    protocolVersion: 1,
+    requestId: "req_scoped" as RequestId,
+    kind: "voice.text.submit",
+    payload: {
+      sessionId: "session_a",
+      taskId: "task_a",
+      cwd: "/tmp",
+      text: "继续项目",
+    },
+  };
+  for (const field of ["workspaceId", "applicationId", "skillId"]) {
+    const base = request.payload as Record<string, unknown>;
+    assert.throws(() =>
+      parseVoiceRequest({ ...request, payload: { ...base, [field]: "" } as JsonValue }),
+    );
+  }
+  for (const sessionCheckpoint of [
+    { sessionId: "", sequence: 1, data: {} },
+    { sessionId: "session_a", sequence: -1, data: {} },
+    { sessionId: "session_a", sequence: 1.5, data: {} },
+    { sessionId: "session_a", sequence: 1, data: null },
+  ]) {
+    const base = request.payload as Record<string, unknown>;
+    assert.throws(() =>
+      parseVoiceRequest({
+        ...request,
+        payload: { ...base, sessionCheckpoint } as JsonValue,
+      }),
+    );
+  }
+});

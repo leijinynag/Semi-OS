@@ -14,10 +14,12 @@ pub fn validate_policy(value: &Value) -> Result<(), String> {
     let tool = value["toolName"].as_str().ok_or("missing tool")?;
     let risk = value["riskLevel"].as_str().ok_or("missing risk")?;
     let evidence = &value["evidence"];
+    // 白名单必须与 packages/agent-worker 已注册工具的 riskLevel 严格对齐：
+    // 未登记工具保守按 external_side_effect 处理，避免误放行未知能力，也避免
+    // 已登记只读/本地写入工具被误拦截。新增工具时必须同步更新这里与 Worker 声明。
     let expected = match tool {
-        "read" | "browser_extract" | "workflow_observe" | "coding_read" | "desktop_observe" => {
-            "read"
-        }
+        "read" | "browser_extract" | "workflow_observe" | "coding_read" | "lark_search_docs"
+        | "lark_read_doc" | "lark_list_chats" | "lark_list_messages" | "workflow_find" => "read",
         "write"
         | "edit"
         | "workflow_submit_plan"
@@ -28,7 +30,9 @@ pub fn validate_policy(value: &Value) -> Result<(), String> {
         | "workflow_steer"
         | "workflow_test"
         | "workflow_record_finding"
-        | "workflow_record_integration" => "local_write",
+        | "workflow_record_integration"
+        | "workflow_decide_request" => "local_write",
+        "lark_send_message" => "external_side_effect",
         "bash" => "privileged",
         "browser_open" => url_risk(input["url"].as_str().ok_or("missing URL")?)?,
         "browser_click" | "browser_type" => {
@@ -398,27 +402,14 @@ pub fn save_receipt(storage: &mut Storage, receipt: &ToolExecutionReceipt) -> Re
     if receipt.policy_decision == PolicyDecision::Approved {
         let approval = receipt.approval.as_ref().ok_or("missing approval")?;
         if approval.payload_digest != receipt.input_digest
-            || !(if receipt.tool_name.starts_with("desktop_") {
-                storage
-                    .desktop_approval_matches(
-                        &approval.approval_id,
-                        &receipt.task_id,
-                        &receipt.tool_name,
-                        &receipt.input_digest,
-                        Some(&receipt.attempt_id),
-                        receipt.started_at_ms,
-                    )
-                    .map_err(|e| e.to_string())?
-            } else {
-                storage
-                    .validates_research_approval(
-                        &approval.approval_id,
-                        &receipt.task_id,
-                        &receipt.tool_name,
-                        &receipt.input_digest,
-                    )
-                    .map_err(|e| e.to_string())?
-            })
+            || !storage
+                .validates_research_approval(
+                    &approval.approval_id,
+                    &receipt.task_id,
+                    &receipt.tool_name,
+                    &receipt.input_digest,
+                )
+                .map_err(|e| e.to_string())?
         {
             return Err("approval does not match current action".into());
         }
@@ -556,6 +547,36 @@ mod tests {
             value["riskLevel"] = json!("read");
             assert!(validate_policy(&value).is_err());
         }
+    }
+
+    #[test]
+    fn lark_and_workflow_registered_tools_match_bounded_risk() {
+        fn tool_request(tool: &str, risk: &str) -> Value {
+            let raw = r#"{"query":"\u6d4b\u8bd5"}"#;
+            json!({
+                "toolName": tool,
+                "riskLevel": risk,
+                "inputJson": raw,
+                "inputDigest": format!("sha256:{:x}", Sha256::digest(raw.as_bytes())),
+            })
+        }
+        for tool in [
+            "lark_search_docs",
+            "lark_read_doc",
+            "lark_list_chats",
+            "lark_list_messages",
+            "workflow_find",
+        ] {
+            validate_policy(&tool_request(tool, "read")).unwrap();
+            assert!(validate_policy(&tool_request(tool, "local_write")).is_err());
+        }
+        validate_policy(&tool_request("workflow_decide_request", "local_write")).unwrap();
+        assert!(validate_policy(&tool_request("workflow_decide_request", "read")).is_err());
+        validate_policy(&tool_request("lark_send_message", "external_side_effect")).unwrap();
+        for risk in ["read", "local_write"] {
+            assert!(validate_policy(&tool_request("lark_send_message", risk)).is_err());
+        }
+        assert!(validate_policy(&tool_request("unknown_custom_tool", "read")).is_err());
     }
 
     #[test]

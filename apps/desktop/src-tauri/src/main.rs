@@ -20,10 +20,13 @@ use tauri::{
     Emitter, Manager, RunEvent, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
-mod desktop;
+mod microphone;
 mod node_program;
 mod router;
-use router::{handle_memory_candidate_message, handle_research_message, handle_workflow_message};
+use router::{
+    handle_memory_candidate_message, handle_memory_context_resolve_message,
+    handle_research_message, handle_session_checkpoint_message, handle_workflow_message,
+};
 mod text_input;
 mod voice_settings;
 use voice_settings::VoiceSettings;
@@ -137,8 +140,6 @@ fn record_memory_correction_error(app: &tauri::AppHandle, request_id: &str, erro
 }
 
 struct DesktopState {
-    desktop: Mutex<desktop::NativeService>,
-    desktop_snapshot: Mutex<Option<desktop::DesktopUiState>>,
     lifecycle: Mutex<HostLifecycle>,
     worker: Mutex<Option<WorkerSupervisorHandle>>,
     /// Worker 启动失败的原因。保留下来供客户端主动拉取：失败发生在 WebView
@@ -292,7 +293,6 @@ async fn submit_text_message(
         return Err("only the client may submit text".into());
     }
     text_input::validate_text(&text)?;
-    desktop::interrupt(&state);
     let id = format!(
         "text_{}",
         TEXT_INPUT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1630,6 +1630,9 @@ fn send_worker_request(
             .map_err(|_| "本轮记忆写入失败，请检查本地存储".to_owned())?;
         semi_os_host::memory_context::attach_turn_memory_context(storage, &mut envelope)
             .map_err(|_| "本轮记忆读取失败，请检查本地存储".to_owned())?;
+        // 先剔除 WebView 伪造的 checkpoint，再注入 Host 可信的 Pi 恢复文件。
+        semi_os_host::voice::attach_session_checkpoint(storage, &mut envelope)
+            .map_err(|_| "本轮会话恢复信息读取失败，请检查本地存储".to_owned())?;
     }
     validate_envelope(&envelope).map_err(|error| error.message)?;
     state
@@ -1725,6 +1728,10 @@ fn start_worker(app: &tauri::AppHandle) -> Result<WorkerSupervisorHandle, String
                         .to_string_lossy()
                         .into_owned(),
                 ),
+                (
+                    "SEMI_OS_PI_SESSION_DIR".into(),
+                    data_dir.join("pi-sessions").to_string_lossy().into_owned(),
+                ),
             ],
         },
         RestartPolicy::default(),
@@ -1732,13 +1739,8 @@ fn start_worker(app: &tauri::AppHandle) -> Result<WorkerSupervisorHandle, String
         Arc::new(move |event: WorkerEvent| {
             if matches!(event, WorkerEvent::Starting { .. }) {
                 let state = app_handle.state::<Arc<DesktopState>>();
-                desktop::interrupt(&state);
                 if let Ok(mut guard) = state.storage.lock() {
                     if let Some(storage) = guard.as_mut() {
-                        if storage.recover_desktop_actions(unix_time_ms()).is_err() {
-                            let _ = app_handle
-                                .emit("host://desktop-error", "桌面动作恢复失败，请核对现场");
-                        }
                         if storage.recover_workflow_runs(unix_time_ms()).is_err() {
                             let _ = app_handle.emit(
                                 "host://workflow-recovery-error",
@@ -1791,16 +1793,24 @@ fn start_worker(app: &tauri::AppHandle) -> Result<WorkerSupervisorHandle, String
             let _ = app_handle.emit("host://worker-event", event);
         }),
         Arc::new(move |message| {
-            match desktop::handle_message(&message_app_handle, &message) {
+            match handle_workflow_message(&message_app_handle, &message) {
                 Ok(true) => return,
                 Ok(false) => {}
-                Err(_) => {
-                    let _ = message_app_handle
-                        .emit("host://desktop-error", "桌面结果无法传递，请先核对现场");
+                Err(error) => {
+                    let _ = message_app_handle.emit("host://research-error", error);
                     return;
                 }
             }
-            match handle_workflow_message(&message_app_handle, &message) {
+            // 内部协议消息只属于 Host 与 Worker，不进入前端语音状态机或广播到 WebView。
+            match handle_memory_context_resolve_message(&message_app_handle, &message) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    let _ = message_app_handle.emit("host://research-error", error);
+                    return;
+                }
+            }
+            match handle_session_checkpoint_message(&message_app_handle, &message) {
                 Ok(true) => return,
                 Ok(false) => {}
                 Err(error) => {
@@ -1839,7 +1849,6 @@ fn start_worker(app: &tauri::AppHandle) -> Result<WorkerSupervisorHandle, String
 }
 
 fn shutdown(state: &Arc<DesktopState>) {
-    desktop::interrupt(state);
     if let Ok(mut lifecycle) = state.lifecycle.lock() {
         let _ = route_lifecycle(&mut lifecycle, LifecycleCommand::BeginShutdown);
     }
@@ -1854,14 +1863,7 @@ fn shutdown(state: &Arc<DesktopState>) {
 }
 
 fn main() {
-    // 只读诊断不创建 WebView、Worker 或授权弹窗；必须使用打包后的二进制验收。
-    if std::env::args().any(|argument| argument == "--desktop-diagnostic") {
-        println!("{}", desktop::diagnostic());
-        return;
-    }
     let state = Arc::new(DesktopState {
-        desktop: Mutex::new(desktop::service()),
-        desktop_snapshot: Mutex::new(None),
         lifecycle: Mutex::new(HostLifecycle::default()),
         worker: Mutex::new(None),
         worker_error: Mutex::new(None),
@@ -1891,13 +1893,10 @@ fn main() {
         )
         .manage(Arc::clone(&state))
         .invoke_handler(tauri::generate_handler![
-            desktop::get_desktop_permissions,
-            desktop::check_desktop_observation,
-            desktop::request_desktop_permission,
+            microphone::get_microphone_permission,
+            microphone::request_microphone_permission,
+            microphone::open_microphone_settings,
             get_worker_status,
-            desktop::get_desktop_state,
-            desktop::open_desktop_permission_settings,
-            desktop::control_desktop,
             get_host_lifecycle,
             get_assistant_visibility,
             set_assistant_visible,

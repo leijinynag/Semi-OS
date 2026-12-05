@@ -1,6 +1,6 @@
 # Semi-OS MVP 开发任务清单
 
-> 当前状态：4A、4B 及后台托管优化已提交；语音优化、Ego Lite 续接和 4C 桌面能力已获用户批准提交，提交记录见下文。完整原生与故障联调待验收，不因提交而视为完成。
+> 当前范围：4C 的原生应用自动化已移除，独立 Lark CLI 保留；桌面客户端与语音不受此范围调整影响。历史提交和验收记录见下文。
 >
 > 使用规则：完成一个功能切片并验证后更新本文件，保留未提交改动供 review；
 > 只有用户明确批准后才创建提交或 push。
@@ -934,71 +934,22 @@
 
 本轮不 commit、不 push。自动通过不能代替上面明确保留的原生/故障验收。
 
-## 阶段 4C：原生桌面与 Lark 工作流
+## 阶段 4C：Lark CLI 工作流
 
 依赖：P2.4 至 P2.12、P3.7 至 P3.10。
 
-2026-10-30 最小演示审计：本轮无运行时改动。A1+A2、B1+B2、B4 为 code ready / still human-only。P4C.1–P4C.6 仍未完成，4C 真人 macOS 验收挂账；过线标准见 `docs/4C-VALIDATION.md` 的「最小过线」。
+2026-11-30 范围变更：取消 P4C.1–P4C.4、P4C.6 和 P4C.7 中的原生应用自动化。
+已移除原生驱动、工具、权限入口、接管、自检、租约、协议和 Skill；只保留客户端
+麦克风授权。历史验收记录保存在 `docs/4C-VALIDATION.md`，不再要求实际操纵
+macOS 应用。SQLite 历史迁移和旧数据保留，旧动作不会恢复执行。
+验证：`pnpm check` 通过，覆盖协议生成校验、旧 `desktop.request` 拒绝用例、
+格式、类型、lint、JS/Rust 测试及构建；未实际触发 macOS 麦克风授权或录音。
 
-- [-] **P4C.1 添加 macOS 权限能力检查**
-  - 已实现 `crates/desktop-macos/src/native.rs`、Tauri 权限状态/系统设置入口和
-    `DesktopPermissions.tsx`。
-  - 新增程序化授权入口：`PermissionKind` 闭集（accessibility / inputMonitoring /
-    screenRecording / microphone）与 `request_permission`，仅由客户端「请求授权」
-    按钮触发；`MacDesktop::permissions` 不请求授权，启动与轮询路径不会弹窗。
-  - 授权成功会作废当前桌面租约（`DesktopService::apply_permission_change`），
-    避免授权前的观察和批准被带进新权限继续派发；`crates/host/src/desktop_tests.rs`
-    新增 4 项覆盖（首次读取不误废租约、权限变化作废旧批准、授权成功释放租约、
-    未决请求不影响现有任务）。
-  - 验收通道：`tauri.conf.json` 启用 bundle，当前使用
-    `signingIdentity: "Semi-OS Local Signing"` 固定证书，指定要求包含
-    `Identifier=dev.semios.desktop` 与稳定 certificate root，Info.plist 已密封。
-    不再使用历史 ad-hoc 配置作为当前验收依据。验收产物为工作区共享
-    `target` 下的 `target/debug/bundle/macos/Semi-OS.app`。
-  - 验证：`cargo test -p semi-os-desktop-macos`（4 passed，含一个只读回选项字典、
-    不调用授权 API 的 FFI 测试）、
-    `cargo test -p semi-os-host`（65 passed）、
-    `node --experimental-strip-types --test src/ui/desktop-permission-request.test.ts`
-    （2 passed）、`pnpm check`（exit 0）。已实际执行
-    `pnpm --filter @semi-os/desktop exec tauri build --debug` 并在 `open` 后确认
-    应用从 bundle 启动、退出正常。真实 macOS 权限状态、系统弹窗和重启后权限
-    保持仍需按 `docs/4C-VALIDATION.md` 的 Native Acceptance Procedure 人工验收，
-    暂不标记完成。
-  - Commit 点：`feat(macos): add permission capability checks`
-- [-] **P4C.2 添加 Accessibility 观察**
-  - 已实现版本化窗口/元素引用、敏感字段脱敏、截断标记和过期/歧义校验；
-    `crates/host/src/desktop_tests.rs` 覆盖合成 Accessibility Fixture。真实
-    TextEdit 语义树读取仍需人工验收，暂不标记完成。
-  - Commit 点：`feat(desktop): add accessibility observation`
-- [-] **P4C.3 添加原子桌面动作**
-  - 已注册七个工具并接入 Rust Host 租约、真人接管、单动作执行、读回验证和
-    `unknown` 保护；Host Fixture 测试通过。真实 TextEdit 中英文输入、窗口聚焦
-    和用户接管仍需人工验收，暂不标记完成。
-  - Commit 点：`feat(desktop): add atomic desktop actions`
-- [-] **P4C.4 添加受约束的视觉回退**
-  - 协议、能力状态和工具边界已接入；当前实现明确返回 `unavailable`，没有
-    虚假宣称视觉模型可用。需要真实图片调用、目标绑定和敏感界面拒绝证据后
-    才能标记完成。
-  - Commit 点：`feat(desktop): add visual fallback`
 - [-] **P4C.5 添加 Lark CLI 能力适配器**
   - 已实现 CLI 能力检测、文档搜索/读取、会话查询、结构化消息发送、幂等键
     和超时对账；`lark-service.test.ts` 9 项通过。真实 CLI 认证、测试文档和
     测试会话仍需人工验收。
   - Commit 点：`feat(lark): add cli capability adapter`
-- [-] **P4C.6 添加通用应用工作流**
-  - 已接入 `desktop.request/result`、客户端权限/桌面状态展示以及观察→单动作→
-    读回验证链路。需要真实 Tauri + TextEdit 闭环后才能标记完成。
-  - Commit 点：`feat(desktop): add generic application workflow`
-- [-] **P4C.7 添加桌面恢复用例**
-  - 已覆盖权限拒绝、人工接管、过期/重复目标、租约代次变化、动作后断连、
-    重启转 `unknown`、重复 request/attempt ID、Worker/Lark 发送未知结果及
-    `userId` 超时不得使用空 chat ID 对账。`cargo test -p semi-os-storage
---test recovery` 12 项、Agent Worker 124 项通过；真实应用关闭、断网和
-    原生权限等待恢复仍需人工验收。
-  - 全仓 `pnpm check` 已通过，覆盖协议生成校验、格式、类型、ESLint、
-    Rust Clippy、全量 JS/Rust 测试、前端/Rust 构建及 `git diff --check`。
-    自动门禁不替代 `docs/4C-VALIDATION.md` 列出的真人原生验收。
-  - Commit 点：`test(desktop): verify native workflow recovery`
 
 ## 阶段 5：记忆、人格与用户偏好
 
@@ -1191,7 +1142,7 @@
   - 允许用户主动导出脱敏诊断包，并在导出前预览包含的数据。
   - Commit 点：`feat(observability): add redacted diagnostics`
 - [ ] **P6.5 统一中断行为**
-  - 在资料调研、Coding Agent 和桌面操作中测试语音中断，并验证 Agent 对 Steer、暂停、取消和新任务的判断。
+  - 在资料调研和 Coding Agent 中测试语音中断，并验证 Agent 对 Steer、暂停、取消和新任务的判断。
   - Commit 点：`test(task): verify cross-workflow interruption`
 
 ## 阶段 7：恢复、安全与发布准备
@@ -1211,12 +1162,24 @@
   - 检查 Git 历史和构建产物中是否存在凭证、Cookie、本地 Profile、原始音频和未脱敏诊断数据。
   - Commit 点：`chore(security): audit repository hygiene`
 - [ ] **P7.5 添加跨平台构建检查**
-  - 保持 macOS 原生控制能力受平台保护，同时确保桌面壳和 Provider 抽象在支持的平台上正常构建。
+  - 确保桌面壳、麦克风授权和 Provider 抽象在支持的平台上正常构建。
   - Commit 点：`ci(build): add platform build checks`
 - [x] **P7.6 添加 CI**
   - 运行格式化、Lint、TypeScript 检查、Rust 检查、单元测试、契约测试和确定性集成 Fixture。
   - 已配置 macOS GitHub Actions 执行 `pnpm check`；本地门禁已验证。
     未 push，本轮不宣称托管 Actions 已运行成功。
+  - 修正（Node 22 测试运行器帧错位）：托管 runner（`node-version: 22`）上
+    `apps/desktop` 的 `voice-client.test.ts` 反复报
+    `Unable to deserialize cloned data due to invalid or unsupported version`，
+    整个测试文件被判失败。实测对比：node 22 失败 4/5 次，node 24 失败 0/5，
+    本地 node 26 不失败；node 22 静默 `console.info` 后失败 0/6 次。
+    根因为子进程高频控制台输出与 v8 序列化结果帧在同一通道上竞争。
+    修法：新增 `src/ui/debug-log.ts`，耗时与采集质量诊断只在 Vite 开发模式
+    输出（生产包的耗时数据已由 `record_voice_timing` 写入
+    `diagnostics/voice-timing.jsonl`，控制台输出属重复信息），
+    `voice-client.ts` 的三处 `console.info` 改为 `debugInfo`。
+    验证：node 22 单文件 6/6 通过、全量 desktop 66 个测试 2/2 轮通过，
+    本地 `pnpm check` exit=0。
   - Commit 点：`ci(repo): add continuous integration`
 - [ ] **P7.7 添加发布打包配置**
   - 配置应用元数据、签名/更新器占位、权限说明、Provider 设置和首次启动能力检查。
@@ -1503,7 +1466,7 @@
       对话与语音可用。
       Commit：未提交，未 push。
 
-## 麦克风授权与签名身份（2026-10-25，等待 review，未提交）
+## 麦克风授权与签名身份（2026-10-25 历史记录）
 
 - [x] 定位麦克风不可用的根因：Tauri 默认开启 hardened runtime
       （`codesign` 的 `flags=0x10002(adhoc,runtime)`），TCC 在该模式下要求签名
@@ -1542,7 +1505,7 @@ com.apple.security.device.audio-input but it is missing` 与
   TCC，只有确认旧记录不匹配且用户决定清理时才重置。步骤见
   `docs/4C-VALIDATION.md` 的 Ad-hoc signing and TCC identity。
 
-## 辅助功能授权后的观察与恢复（2026-10-26，等待 review，未提交）
+## 辅助功能授权后的观察与恢复（2026-10-26 历史记录，功能已移除）
 
 - [x] 前台应用改用 NSWorkspace PID 创建应用级 AX 根，同应用主窗口回退；
       错误按权限、无窗口、通信失败和前台变化分别反馈。`native.rs` 新增
@@ -1558,8 +1521,7 @@ com.apple.security.device.audio-input but it is missing` 与
       agent-worker 140 tests），最新 `tauri build --debug` exit=0，
       `codesign --verify --deep --strict` 通过。验收记录见
       `docs/4C-VALIDATION.md`。未提交或 push。
-- [ ] 真人验收 TextEdit 启动/输入/读回、人工接管和跨重建授权；
-      只读观察通过不代表以上业务动作已验收。
+- TextEdit 启动、输入、读回和人工接管验收随功能取消。
 - [ ] 发行打包：Worker 仍依赖本地源码、Node 与依赖，尚未成为独立资源包。
 
 - [ ] 唤醒词和自动检测说话结束。

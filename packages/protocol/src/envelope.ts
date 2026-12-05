@@ -156,7 +156,7 @@ export function assertValidEnvelope(value: unknown): asserts value is ValidatedM
   }
   assertRegisteredMessage(value.direction, value.kind, value.payload);
   if (
-    ["workflow.request", "research.persist", "desktop.request"].includes(value.kind) &&
+    ["workflow.request", "research.persist"].includes(value.kind) &&
     isRecord(value.payload) &&
     value.payload.operationId !== value.requestId
   ) {

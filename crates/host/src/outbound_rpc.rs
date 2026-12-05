@@ -88,15 +88,7 @@ impl OutboundLedger {
             if receipt.status == OutboundStatus::Acknowledged {
                 return if error
                     || matches_response(&receipt.kind, kind)
-                    || (matches!(
-                        receipt.kind.as_str(),
-                        "workflow.application.prepare"
-                            | "workflow.application.apply"
-                            | "workflow.run.inspect"
-                            | "workflow.run.reconcile"
-                            | "workflow.run.steer"
-                            | "workflow.run.answer"
-                    ) && kind == "workflow.run.result")
+                    || matches_async_result(&receipt.kind, kind)
                 {
                     Ok(())
                 } else {
@@ -116,9 +108,14 @@ impl OutboundLedger {
 
 fn durable(envelope: &Envelope) -> bool {
     // 实时音频与会话控制不可在重启后重放，也不应逐帧触发 SQLite 写入。
-    matches!(envelope, Envelope::Request { kind, .. } if !kind.starts_with("voice."))
+    // 语音转写后的记忆召回属于只读低延迟热路径，不产生外部副作用，不应写入
+    // SQLite 持久账本或在重启后阻塞对账。
+    matches!(envelope, Envelope::Request { kind, .. } if !kind.starts_with("voice.") && kind != "memory.context.resolved")
 }
 
+/// 首份传输确认的匹配规则：只接受该请求声明的第一份确认响应。
+/// 若请求采用两阶段异步协议，终态业务结果由 [`matches_async_result`] 在
+/// 已确认（Acknowledged）后放行；Sending 阶段绝不因终态结果而跳过首份确认。
 fn matches_response(request: &str, response: &str) -> bool {
     match request {
         "health.check" => response == "health.ready",
@@ -132,10 +129,27 @@ fn matches_response(request: &str, response: &str) -> bool {
         "workflow.acknowledged" => response == "workflow.received",
         "research.confirmation.required" => response == "research.confirmation.announced",
         "research.persisted" => response == "research.acknowledged",
-        "desktop.result" => response == "desktop.acknowledged",
+        "memory.candidate.result" => response == "memory.candidate.received",
+        "memory.context.resolved" => response == "memory.context.received",
         "browser.login.open" => response == "browser.login.accepted",
         "browser.session.resume" => response == "browser.session.resume.accepted",
         "browser.session.inspect" => response == "browser.session.snapshot",
+        _ => false,
+    }
+}
+
+/// 两阶段异步请求的终态结果边界：必须先收到首份传输确认（进入 Acknowledged），
+/// 才能接收业务终态结果。这样可以区分“传输已确认”与“业务已完成”，防止
+/// 终态结果被误判为非法回执，同时禁止 Sending 阶段跳过首份确认直接收终态。
+fn matches_async_result(request: &str, response: &str) -> bool {
+    match request {
+        "workflow.application.prepare"
+        | "workflow.application.apply"
+        | "workflow.run.inspect"
+        | "workflow.run.reconcile"
+        | "workflow.run.steer"
+        | "workflow.run.answer" => response == "workflow.run.result",
+        "browser.login.open" => matches!(response, "browser.login.opened" | "browser.login.failed"),
         _ => false,
     }
 }

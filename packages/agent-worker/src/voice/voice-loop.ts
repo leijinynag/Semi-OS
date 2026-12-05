@@ -1,7 +1,7 @@
 import type { RequestId, VoiceTurnAction, ResearchReport } from "@semi-os/protocol";
 import type { ToolExecutionReceipt } from "@semi-os/tool-sdk";
 import type { ToolDefinition } from "@semi-os/tool-sdk";
-import type { AgentRuntimeAdapter, AgentRuntimeEvent } from "../runtime.ts";
+import type { AgentRuntimeAdapter, AgentRuntimeEvent, AgentCheckpoint } from "../runtime.ts";
 import { SentenceBuffer } from "./sentence-buffer.ts";
 import { normalizeAnswer, fallbackSpeech } from "./answer.ts";
 import type { SttAudioChunk, SttProvider } from "./stt.ts";
@@ -60,6 +60,10 @@ export interface VoiceTurn {
   action: VoiceTurnAction;
   /** Host 在轮次开始前组装的偏好、人格和基础记忆材料。 */
   memoryContext?: string;
+  workspaceId?: string;
+  applicationId?: string;
+  skillId?: string;
+  sessionCheckpoint?: AgentCheckpoint;
   chunks: SttAudioChunk[];
   audio?: AsyncIterable<SttAudioChunk>;
 }
@@ -69,6 +73,10 @@ export type TextTurn = Pick<
   "requestId" | "sessionId" | "taskId" | "cwd" | "action" | "memoryContext"
 > & {
   text: string;
+  workspaceId?: string;
+  applicationId?: string;
+  skillId?: string;
+  sessionCheckpoint?: AgentCheckpoint;
 };
 
 export interface VoiceLoopOptions {
@@ -79,6 +87,23 @@ export interface VoiceLoopOptions {
   explicitSpeech?: boolean;
   emit(event: VoiceLoopEvent): void;
   saveReport?: (report: ResearchReport, signal: AbortSignal) => Promise<void>;
+  /**
+   * 语音转写完成后、Pi prompt 之前，向 Host 请求带真实文本的记忆包。
+   * 有界超时和失败都必须降级为基础包，不能阻断语音首句。
+   */
+  resolveMemoryContext?: (
+    input: {
+      sessionId: string;
+      taskId: string;
+      cwd: string;
+      text: string;
+      workspaceId?: string;
+      applicationId?: string;
+      skillId?: string;
+    },
+    signal: AbortSignal,
+  ) => Promise<string | undefined>;
+  onSessionCheckpoint?: (checkpoint: AgentCheckpoint) => void;
 }
 
 /** 会话身份冲突必须保留独立错误分类，不能误报为 STT 或云端鉴权故障。 */
@@ -113,6 +138,8 @@ export class VoiceLoop {
   #acceptRuntimeEvents = false;
   #unsubscribe: () => void;
   readonly #saveReport?: VoiceLoopOptions["saveReport"];
+  readonly #resolveMemoryContext?: VoiceLoopOptions["resolveMemoryContext"];
+  readonly #onSessionCheckpoint?: VoiceLoopOptions["onSessionCheckpoint"];
   #answer = "";
   #finalAnswer = "";
   #speechPending = "";
@@ -133,6 +160,8 @@ export class VoiceLoop {
     this.#tools = options.tools ?? [];
     this.#emit = options.emit;
     this.#saveReport = options.saveReport;
+    this.#resolveMemoryContext = options.resolveMemoryContext;
+    this.#onSessionCheckpoint = options.onSessionCheckpoint;
     this.#explicitSpeech = options.explicitSpeech ?? false;
     // 仅明确的口头摘要允许长中文分句提前合成，报告与兼容输出仍按整句处理。
     this.#sentences = new SentenceBuffer({ chineseClauses: this.#explicitSpeech });
@@ -218,6 +247,36 @@ export class VoiceLoop {
     if (signal.aborted || generation !== this.#generation) {
       return;
     }
+    let memoryContext = turn.memoryContext;
+    // 只有语音轮次需要在 STT 拿到真实文本后向 Host 召回上下文；文字轮次
+    // 已由 Host 在 `voice.text.submit` 阶段一次性组好完整记忆包。
+    if (!("text" in turn) && this.#resolveMemoryContext) {
+      try {
+        const resolved = await this.#resolveMemoryContext(
+          {
+            sessionId: turn.sessionId,
+            taskId: turn.taskId,
+            cwd: turn.cwd,
+            text: transcript,
+            workspaceId: turn.workspaceId,
+            applicationId: turn.applicationId,
+            skillId: turn.skillId,
+          },
+          signal,
+        );
+        // 任何 await 之后都要验证代际，避免旧轮次继续进入 Pi。
+        if (signal.aborted || generation !== this.#generation) return;
+        if (resolved) memoryContext = resolved;
+      } catch (error) {
+        if (signal.aborted || generation !== this.#generation) return;
+        // 召回失败只降级为基础包，不能把语音首句拖成错误。
+        const message = error instanceof Error ? error.message : "unknown";
+        process.stderr.write(
+          `[agent-worker] memory context resolve fell back: ${message.replace(/[\u0000-\u001f]/g, " ").slice(0, 120)}\n`,
+        );
+      }
+    }
+    if (signal.aborted || generation !== this.#generation) return;
     const sessionStarted = performance.now();
     await this.#ensureSession(turn);
     if (signal.aborted || generation !== this.#generation) return;
@@ -227,7 +286,7 @@ export class VoiceLoop {
     const input = {
       taskId: turn.taskId,
       text: transcript,
-      ...(turn.memoryContext ? { memoryContext: turn.memoryContext } : {}),
+      ...(memoryContext ? { memoryContext } : {}),
     };
     this.#acceptRuntimeEvents = true;
     this.#modelStarted = performance.now();
@@ -237,6 +296,20 @@ export class VoiceLoop {
       await this.#runtime.followUp(input);
     } else {
       await this.#runtime.prompt(input);
+    }
+    if (signal.aborted || generation !== this.#generation) return;
+    if (this.#onSessionCheckpoint) {
+      try {
+        const checkpoint = await this.#runtime.checkpoint();
+        if (signal.aborted || generation !== this.#generation) return;
+        this.#onSessionCheckpoint(checkpoint);
+      } catch (error) {
+        // checkpoint 落盘失败不能吞掉已经完成的回答与 TTS。
+        const message = error instanceof Error ? error.message : "unknown";
+        process.stderr.write(
+          `[agent-worker] session checkpoint skipped: ${message.replace(/[\u0000-\u001f]/g, " ").slice(0, 120)}\n`,
+        );
+      }
     }
     await this.#ttsQueue;
   }
@@ -319,6 +392,7 @@ export class VoiceLoop {
       taskId: turn.taskId,
       cwd: turn.cwd,
       tools: this.#tools,
+      ...(turn.sessionCheckpoint ? { checkpoint: turn.sessionCheckpoint } : {}),
     });
     this.#sessionId = turn.sessionId;
   }

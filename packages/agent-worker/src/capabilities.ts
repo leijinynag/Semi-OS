@@ -49,8 +49,7 @@ function snapshot(
 /**
  * 探测 Worker 自己能观察到的非特权能力。
  *
- * macOS Accessibility、Screen Recording 等权限由 Rust Host 探测并传入，
- * Worker 不能凭环境变量或命令存在性自行授予这些能力。
+ * Worker 不能凭环境变量或命令存在性授予系统权限。
  */
 export async function discoverRuntimeCapabilities(
   options: CapabilityDiscoveryOptions = {},

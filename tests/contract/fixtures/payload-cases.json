@@ -33,6 +33,21 @@
     }
   },
   {
+    "name": "retired native desktop request is rejected",
+    "valid": false,
+    "message": {
+      "direction": "event",
+      "protocolVersion": 1,
+      "requestId": "req_contract",
+      "kind": "desktop.request",
+      "payload": {
+        "operationId": "req_contract",
+        "operation": "observe",
+        "value": {}
+      }
+    }
+  },
+  {
     "name": "text submit carries Host memory context",
     "valid": true,
     "message": {

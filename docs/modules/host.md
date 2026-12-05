@@ -11,10 +11,8 @@
 
 ## 边界
 
-- OS 权限、原生桌面控制、策略、SQLite、秘密和进程监督以 Rust 为准。
+- OS 权限、策略、SQLite、秘密和进程监督以 Rust 为准。
 - 其他进程通过类型化命令和事件访问数据，由 Host 打开 SQLite。
-- 原生桌面变更需要新鲜观察、一次原子动作、Host 验证，以及当前
-  用户批准的桌面租约。人工接管使租约和元素引用失效。
 - 没有证明的已派发动作记为 `unknown`，对账之后才能重试。重启恢复保留
   该未知状态。
 - 失败映射为结构化领域错误。秘密、堆栈和原始供应商载荷留在 Host 内。
@@ -27,7 +25,6 @@
 ## 关键依赖
 
 - `crates/storage`：迁移、仓储和快照 DTO。
-- `crates/desktop-macos`：辅助功能与屏幕观察。
 - `packages/protocol`：与 Worker 的本地 JSONL RPC。
 - `packages/agent-worker`：被监督的 Node 进程。
 
@@ -43,5 +40,4 @@
 
 - 记忆以外的命令面与策略判定公开清单。记忆命令以 `memory_controls`、
   `memory_correction`、`memory_context` 和 `memory_candidate` 为准。
-- 桌面 `unknown` 对账的操作说明。记忆重启见 P5.16 验收，不代替桌面对账。
 - 交付范围以 `tasks.md` 的完成项和验收记录为准。

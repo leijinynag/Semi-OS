@@ -84,6 +84,9 @@ impl Storage {
             return Err(StorageError::ActiveSessionDeletion);
         }
         transaction.execute("DELETE FROM conversation_turns WHERE session_id=?1", [id])?;
+        // Pi checkpoint 与客户端会话同生命周期；删除会话时必须一并清理，
+        // 否则重建同 ID 会话时会读到已删除会话的旧 JSONL 恢复路径。
+        transaction.execute("DELETE FROM agent_sessions WHERE session_id=?1", [id])?;
         transaction.execute("DELETE FROM client_sessions WHERE session_id=?1", [id])?;
         transaction.commit()?;
         Ok(())
@@ -135,6 +138,8 @@ impl Storage {
                 "DELETE FROM conversation_turns WHERE session_id=?1",
                 [deleting],
             )?;
+            // 会话删除必须同步移除前台 Pi checkpoint，避免孤立记录或旧会话复活。
+            transaction.execute("DELETE FROM agent_sessions WHERE session_id=?1", [deleting])?;
             transaction.execute(
                 "DELETE FROM client_sessions WHERE session_id=?1",
                 [deleting],
@@ -816,4 +821,63 @@ fn decode_optional_json<T: DeserializeOwned>(value: Option<String>) -> rusqlite:
 
 fn conversion_error(error: StorageError) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn checkpoint(session_id: &str) -> AgentSessionCheckpoint {
+        AgentSessionCheckpoint {
+            session_id: session_id.into(),
+            task_id: None,
+            runtime_kind: "pi".into(),
+            runtime_session_ref: Some("pi_ref".into()),
+            checkpoint: Some(serde_json::json!({"runtimeSessionFile": "/tmp/test.jsonl"})),
+            checkpoint_sequence: 0,
+            created_at_ms: 1,
+            updated_at_ms: 1,
+        }
+    }
+
+    #[test]
+    fn deleting_client_session_removes_foreground_checkpoint() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage
+            .create_client_session("session_x", "测试", 1)
+            .unwrap();
+        storage
+            .save_agent_checkpoint(&checkpoint("session_x"))
+            .unwrap();
+        assert!(storage
+            .load_agent_checkpoint("session_x")
+            .unwrap()
+            .is_some());
+
+        storage.delete_client_session("session_x").unwrap();
+        assert_eq!(storage.load_agent_checkpoint("session_x").unwrap(), None);
+    }
+
+    #[test]
+    fn activate_and_delete_client_session_removes_foreground_checkpoint() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        storage
+            .create_client_session("session_keep", "保留", 1)
+            .unwrap();
+        storage
+            .create_client_session("session_drop", "删除", 2)
+            .unwrap();
+        storage
+            .save_agent_checkpoint(&checkpoint("session_drop"))
+            .unwrap();
+        assert!(storage
+            .load_agent_checkpoint("session_drop")
+            .unwrap()
+            .is_some());
+
+        storage
+            .activate_and_delete_client_session("session_keep", Some("session_drop"))
+            .unwrap();
+        assert_eq!(storage.load_agent_checkpoint("session_drop").unwrap(), None);
+    }
 }

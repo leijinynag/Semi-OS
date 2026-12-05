@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
-import { VoiceClient } from "./voice-client.ts";
+import { emit } from "@tauri-apps/api/event";
+import { VoiceClient, type VoiceClientSnapshot } from "./voice-client.ts";
 
 const originalConsole = {
   info: console.info,
@@ -38,6 +39,7 @@ interface Request {
     text?: string;
     sessionId?: string;
     cwd?: string;
+    taskId?: string;
   };
 }
 
@@ -601,4 +603,55 @@ test("failed session activation retains Host selection and permits subsequent in
   await rejected;
   await client.submitText("仍在旧会话");
   assert.equal(requests.at(-1)?.payload.sessionId, "session_test");
+});
+
+test("silent text mode fills assistantText on turn completion without audio chunks", async (t) => {
+  const { client, requests } = await setup(t);
+  let snapshot: VoiceClientSnapshot | undefined;
+  client.subscribe((next) => {
+    snapshot = next;
+  });
+
+  await client.submitText("整理资料");
+  const submit = requests.find((request) => request.kind === "voice.text.submit")!;
+  const requestId = submit.requestId;
+  const sessionId = submit.payload.sessionId as string;
+  const taskId = submit.payload.taskId as string;
+  const summary = "资料已经整理完成。";
+
+  // 静默文字模式：Worker 只发 transcript/sentence/answer/turn.completed，
+  // 不产生任何 voice.audio.chunk / voice.audio.completed。
+  await emit("host://worker-message", {
+    direction: "event",
+    protocolVersion: 1,
+    requestId,
+    kind: "voice.transcript.final",
+    payload: { sessionId, taskId, text: "整理资料" },
+  });
+  await emit("host://worker-message", {
+    direction: "event",
+    protocolVersion: 1,
+    requestId,
+    kind: "voice.sentence",
+    payload: { sessionId, taskId, sentenceId: "answer_1", text: summary, purpose: "answer" },
+  });
+  await emit("host://worker-message", {
+    direction: "event",
+    protocolVersion: 1,
+    requestId,
+    kind: "voice.answer",
+    payload: { sessionId, taskId, summary, report: "" },
+  });
+  await emit("host://worker-message", {
+    direction: "event",
+    protocolVersion: 1,
+    requestId,
+    kind: "voice.turn.completed",
+    payload: { sessionId, taskId },
+  });
+  await settle();
+
+  assert.equal(snapshot?.assistantText, summary);
+  assert.equal(snapshot?.state, "idle");
+  assert.equal(snapshot?.error, undefined);
 });

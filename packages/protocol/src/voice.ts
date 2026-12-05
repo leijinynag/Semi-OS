@@ -50,10 +50,20 @@ export interface VoiceTextSubmitPayload {
   action?: VoiceTurnAction;
   /** Host 组装的当轮基础记忆包；不属于用户输入，Worker 只注入系统上下文。 */
   memoryContext?: string;
+  workspaceId?: string;
+  applicationId?: string;
+  skillId?: string;
+  sessionCheckpoint?: VoiceSessionCheckpoint;
 }
 
 /** 固定 PCM 契约：有符号 16 位小端、单声道；禁止播放器猜测采样率。 */
 export const VOICE_PCM_MIME = "audio/pcm;rate=22050;channels=1;format=s16le";
+
+export interface VoiceSessionCheckpoint {
+  sessionId: string;
+  sequence: number;
+  data: Record<string, unknown>;
+}
 
 export interface VoiceTurnStartPayload {
   sessionId: string;
@@ -64,6 +74,10 @@ export interface VoiceTurnStartPayload {
   action?: VoiceTurnAction;
   /** 录音开始前由 Host 注入，确保偏好与紧凑人格在实际轮次生效。 */
   memoryContext?: string;
+  workspaceId?: string;
+  applicationId?: string;
+  skillId?: string;
+  sessionCheckpoint?: VoiceSessionCheckpoint;
 }
 
 export interface VoiceAudioAppendPayload {
@@ -138,6 +152,33 @@ function requireString(value: Record<string, unknown>, field: string): string {
   return entry;
 }
 
+function requireOptionalString(value: Record<string, unknown>, field: string): void {
+  const entry = value[field];
+  if (entry !== undefined && (typeof entry !== "string" || entry.length === 0)) {
+    throw new ProtocolValidationError(`${field} must be a non-empty string`, "invalid_payload");
+  }
+}
+
+function parseSessionCheckpoint(
+  value: Record<string, unknown>,
+): VoiceSessionCheckpoint | undefined {
+  const checkpoint = value.sessionCheckpoint;
+  if (checkpoint === undefined) {
+    return undefined;
+  }
+  if (
+    !isRecord(checkpoint) ||
+    typeof checkpoint.sessionId !== "string" ||
+    checkpoint.sessionId.length === 0 ||
+    !Number.isSafeInteger(checkpoint.sequence) ||
+    Number(checkpoint.sequence) < 0 ||
+    !isRecord(checkpoint.data)
+  ) {
+    throw new ProtocolValidationError("sessionCheckpoint is invalid", "invalid_payload");
+  }
+  return checkpoint as unknown as VoiceSessionCheckpoint;
+}
+
 function requireInteger(value: Record<string, unknown>, field: string, minimum = 0): number {
   const entry = value[field];
   if (!Number.isSafeInteger(entry) || Number(entry) < minimum) {
@@ -198,6 +239,10 @@ export function parseVoiceRequest(envelope: RequestEnvelope): VoiceRequestEnvelo
       ) {
         throw new ProtocolValidationError("memoryContext is invalid", "invalid_payload");
       }
+      requireOptionalString(envelope.payload, "workspaceId");
+      requireOptionalString(envelope.payload, "applicationId");
+      requireOptionalString(envelope.payload, "skillId");
+      parseSessionCheckpoint(envelope.payload);
       break;
     }
     case "voice.audio.append":

@@ -3,9 +3,9 @@
 ## Project
 
 Semi-OS is a local-first, voice-first desktop agent. It accepts spoken
-intentions, uses a Pi-backed Agent Loop, operates browsers and macOS
-applications, delegates work to local Coding Agents, and reports verified
-results by voice.
+intentions, uses a Pi-backed Agent Loop, operates browsers and supported Lark
+CLI tools, delegates work to local Coding Agents, and reports verified results
+by voice. Native desktop automation is out of scope.
 
 The authoritative product and architecture decisions live in:
 
@@ -42,7 +42,6 @@ first:
 ```text
 apps/desktop/              React UI and Tauri entrypoint
 crates/host/               Rust lifecycle, policy, supervisor and commands
-crates/desktop-macos/      macOS Accessibility and screen observation
 crates/storage/            SQLite schema, migrations and repositories
 packages/agent-worker/     Node worker, Pi adapter and orchestration
 packages/protocol/         Shared versioned protocol schemas and generated types
@@ -59,7 +58,7 @@ Keep ownership explicit:
 
 - React renders state and emits user intent. It does not execute privileged
   operations or infer task state by parsing model prose.
-- Rust is the authority for OS permissions, native desktop control, policy,
+- Rust is the authority for OS permissions, policy,
   SQLite, secrets and process supervision.
 - Node owns Pi sessions, voice provider orchestration, dynamic tools, Skills,
   browser adapters and Coding Agent child processes.
@@ -150,27 +149,16 @@ Keep ownership explicit:
   损坏记录必须明确报错，不能用 `.ok()` 或空列表静默隐藏查询失败。
 - Map OS and provider failures into structured domain errors. Do not leak
   secrets, stack traces or raw provider payloads to the UI.
-- macOS desktop actions must follow fresh observation, one atomic action and
-  Host-owned verification.
 
-### Native desktop and Lark
+### Microphone and Lark
 
 - Semi-OS is the target repository. LumiCore may inform design comparisons but
   must not be edited or treated as an implementation dependency.
-- macOS permissions are capability inputs, not automatic authorization. The
-  client may open System Settings only from an explicit user action.
-- Native desktop mutations require a fresh observation, one atomic action,
-  Host-owned verification and a current user-approved desktop lease. Human
-  takeover invalidates the lease and all element references.
-- A dispatched action without proof is `unknown`; it must be reconciled before
-  any retry. Restart recovery must preserve the unknown state rather than
-  creating a new action.
+- The client may request macOS microphone permission or open its System
+  Settings pane only from an explicit user action.
 - Lark commands use registered structured tools only. Never construct arbitrary
   CLI/API commands, copy credentials into SQLite or logs, or retry a timed-out
   send blindly. A `userId` send is not reconcilable through an empty chat ID.
-- Screen Recording permission does not imply visual-model availability. Keep
-  visual fallback explicitly unavailable until a real image-capable call and
-  target-binding evidence exist.
 
 ### CSS, assets and diagrams
 
@@ -213,8 +201,9 @@ The following are non-negotiable unless `docs/DECISIONS.md` is updated:
    Playwright remains the dedicated-profile fallback only when Ego Lite is not
    installed. Never expose arbitrary Ego/Playwright scripts to the Agent, and
    never replay a possibly-applied action on another backend.
-8. Native desktop automation prefers Accessibility semantics, with screenshot
-   and constrained low-level fallback.
+8. The desktop shell and microphone access do not confer permission to observe
+   or control other native applications. Do not add alternate automation paths
+   through shell commands or Skills.
 9. Personality, user-authored preferences, Agent-authored memories, task
    history and execution evidence remain separate data and prompt layers.
 10. User-authored personality and preference entries are read-only to the
@@ -252,8 +241,7 @@ Custom tools should use the shared tool contract and be registered through the
 Tool Registry. The first custom capability set is:
 
 - Browser: `browser_open`, `browser_click`, `browser_type`, `browser_extract`
-- Desktop: `desktop_observe`, `desktop_click`, `desktop_type`, `desktop_key`,
-  `desktop_scroll`, `desktop_focus_window`, `desktop_launch_app`
+- Lark: registered CLI tools for documents and conversations
 - Coding Agent: start, observe, steer, pause and cancel a local PTY-like task
 - Memory: scoped search and internal memory write/management operations
 
@@ -280,7 +268,7 @@ integration described by the implementation.
 5. Run formatting, type checks, linting and the narrowest relevant tests.
 6. Verify the behavior through the real boundary when possible: protocol
    round-trip, provider stream, Playwright fixture, PTY fixture, or macOS
-   permission/action fixture.
+   microphone permission check.
 7. Update `tasks.md` immediately after the slice is genuinely complete. Mark
    only completed checkboxes and add a short evidence note. Add the commit hash
    only after the reviewed change is committed.
@@ -319,7 +307,6 @@ At minimum, changes should cover the relevant layer:
 - provider adapters with deterministic fake streams;
 - browser tools with Playwright fixtures;
 - Coding Agent adapters with PTY fixtures and interrupted-process tests;
-- desktop tools with guarded macOS fixtures;
 - memory retrieval with scope, conflict and progressive-loading cases;
 - end-to-end workflows with evidence assertions, not only screenshot checks.
 

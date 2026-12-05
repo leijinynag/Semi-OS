@@ -1,7 +1,7 @@
 # Semi-OS
 
-Semi-OS is a local-first, voice-first desktop agent for controlling the computer,
-delegating coding work, and safely completing browser and native desktop tasks.
+Semi-OS is a local-first, voice-first desktop agent for browser research,
+delegated coding work, and supported Lark CLI operations.
 
 The repository currently contains the product and technical design baseline.
 Implementation will be added milestone by milestone after the architecture is
@@ -33,7 +33,7 @@ The first release validates one complete loop:
 1. Hold a global shortcut and speak.
 2. Receive an immediate voice acknowledgement.
 3. Let the Pi-based runtime reason and choose tools.
-4. Operate a browser, the macOS desktop, or a local coding agent.
+4. Use browser tools, a local coding agent, or supported Lark CLI tools.
 5. Pause, steer, resume, or cancel a running task.
 6. Ask for confirmation before external side effects.
 7. Verify the real-world result and report it by voice.

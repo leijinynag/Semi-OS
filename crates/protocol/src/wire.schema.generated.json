@@ -106,13 +106,13 @@
         "runtime.error",
         "protocol.error",
         "request.error",
-        "desktop.request",
-        "desktop.result",
-        "desktop.acknowledged",
-        "desktop.cancelled",
         "memory.candidate.submit",
         "memory.candidate.result",
-        "memory.candidate.received"
+        "memory.candidate.received",
+        "voice.session.checkpoint",
+        "memory.context.resolve",
+        "memory.context.resolved",
+        "memory.context.received"
       ]
     },
     "payload": {
@@ -145,337 +145,6 @@
         },
         "message": {
           "$ref": "#/$defs/nonempty"
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopPermissionStatus": {
-      "enum": ["granted", "denied", "not_determined", "restricted", "unavailable"]
-    },
-    "desktopVisualCapability": {
-      "type": "object",
-      "required": ["status", "reason"],
-      "properties": {
-        "status": {
-          "enum": ["available", "needs_user", "unavailable"]
-        },
-        "reason": {
-          "$ref": "#/$defs/nonempty",
-          "maxLength": 500
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopPermissions": {
-      "type": "object",
-      "required": [
-        "accessibility",
-        "screenRecording",
-        "microphone",
-        "inputMonitoring",
-        "takeoverDetection",
-        "visualFallback",
-        "checkedAtMs"
-      ],
-      "properties": {
-        "accessibility": {
-          "$ref": "#/$defs/desktopPermissionStatus"
-        },
-        "screenRecording": {
-          "$ref": "#/$defs/desktopPermissionStatus"
-        },
-        "microphone": {
-          "$ref": "#/$defs/desktopPermissionStatus"
-        },
-        "inputMonitoring": {
-          "$ref": "#/$defs/desktopPermissionStatus"
-        },
-        "takeoverDetection": {
-          "type": "boolean"
-        },
-        "visualFallback": {
-          "$ref": "#/$defs/desktopVisualCapability"
-        },
-        "checkedAtMs": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopBounds": {
-      "type": "object",
-      "required": ["x", "y", "width", "height"],
-      "properties": {
-        "x": {
-          "type": "number"
-        },
-        "y": {
-          "type": "number"
-        },
-        "width": {
-          "type": "number",
-          "minimum": 0
-        },
-        "height": {
-          "type": "number",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopElement": {
-      "type": "object",
-      "required": [
-        "reference",
-        "role",
-        "label",
-        "enabled",
-        "sensitive",
-        "actions",
-        "depth",
-        "valueTruncated",
-        "focused"
-      ],
-      "properties": {
-        "reference": {
-          "$ref": "#/$defs/nonempty"
-        },
-        "role": {
-          "type": "string"
-        },
-        "label": {
-          "type": "string"
-        },
-        "value": {
-          "type": "string",
-          "maxLength": 4000
-        },
-        "valueTruncated": {
-          "type": "boolean"
-        },
-        "focused": {
-          "type": "boolean"
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "sensitive": {
-          "type": "boolean"
-        },
-        "actions": {
-          "type": "array",
-          "items": {
-            "enum": ["press", "set_value", "focus", "scroll"]
-          }
-        },
-        "bounds": {
-          "$ref": "#/$defs/desktopBounds"
-        },
-        "depth": {
-          "type": "integer",
-          "minimum": 0
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopObservation": {
-      "type": "object",
-      "required": [
-        "version",
-        "observedAtMs",
-        "bundleId",
-        "processId",
-        "windowId",
-        "title",
-        "elements",
-        "truncated"
-      ],
-      "properties": {
-        "version": {
-          "$ref": "#/$defs/nonempty"
-        },
-        "observedAtMs": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "bundleId": {
-          "$ref": "#/$defs/nonempty"
-        },
-        "processId": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "windowId": {
-          "$ref": "#/$defs/nonempty"
-        },
-        "title": {
-          "type": "string"
-        },
-        "elements": {
-          "type": "array",
-          "maxItems": 160,
-          "items": {
-            "$ref": "#/$defs/desktopElement"
-          }
-        },
-        "truncated": {
-          "type": "boolean"
-        }
-      },
-      "additionalProperties": false
-    },
-    "desktopAction": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": ["kind"],
-          "properties": {
-            "kind": {
-              "const": "observe"
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": ["kind", "version", "reference"],
-          "properties": {
-            "kind": {
-              "enum": ["click", "focus_window"]
-            },
-            "version": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "reference": {
-              "$ref": "#/$defs/nonempty"
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": ["kind", "version", "reference", "text"],
-          "properties": {
-            "kind": {
-              "const": "type"
-            },
-            "version": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "reference": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "text": {
-              "type": "string",
-              "maxLength": 4000
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": ["kind", "version", "reference", "key", "modifiers"],
-          "properties": {
-            "kind": {
-              "const": "key"
-            },
-            "version": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "reference": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "key": {
-              "enum": [
-                "return",
-                "tab",
-                "escape",
-                "space",
-                "left",
-                "right",
-                "up",
-                "down",
-                "backspace",
-                "a",
-                "c",
-                "v",
-                "s",
-                "z"
-              ]
-            },
-            "modifiers": {
-              "type": "array",
-              "uniqueItems": true,
-              "maxItems": 4,
-              "items": {
-                "enum": ["command", "shift", "option", "control"]
-              }
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": ["kind", "version", "reference", "direction", "amount"],
-          "properties": {
-            "kind": {
-              "const": "scroll"
-            },
-            "version": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "reference": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "direction": {
-              "enum": ["up", "down", "left", "right"]
-            },
-            "amount": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 8
-            }
-          },
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "required": ["kind", "bundleId"],
-          "properties": {
-            "kind": {
-              "const": "launch_app"
-            },
-            "bundleId": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+$",
-              "maxLength": 200
-            }
-          },
-          "additionalProperties": false
-        }
-      ]
-    },
-    "desktopResult": {
-      "type": "object",
-      "required": ["status", "summary", "leaseGeneration"],
-      "properties": {
-        "status": {
-          "enum": ["observed", "verified", "failure", "needs_user", "unknown"]
-        },
-        "summary": {
-          "$ref": "#/$defs/nonempty"
-        },
-        "leaseGeneration": {
-          "type": "integer",
-          "minimum": 0
-        },
-        "observation": {
-          "$ref": "#/$defs/desktopObservation"
-        },
-        "evidence": {
-          "type": "string",
-          "maxLength": 2000
         }
       },
       "additionalProperties": false
@@ -905,6 +574,23 @@
         }
       }
     },
+    "sessionCheckpoint": {
+      "type": "object",
+      "required": ["sessionId", "sequence", "data"],
+      "properties": {
+        "sessionId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "data": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
     "decisionInput": {
       "type": "object",
       "additionalProperties": false,
@@ -1181,6 +867,55 @@
       },
       "additionalProperties": false
     },
+    "memoryContextResolve": {
+      "type": "object",
+      "required": ["operationId", "sessionId", "taskId", "cwd", "text"],
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "sessionId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "taskId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "cwd": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 64000
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "applicationId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "skillId": {
+          "$ref": "#/$defs/nonempty"
+        }
+      },
+      "additionalProperties": false
+    },
+    "memoryContextResolved": {
+      "type": "object",
+      "required": ["operationId"],
+      "properties": {
+        "operationId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "memoryContext": {
+          "type": ["string", "null"],
+          "maxLength": 48000
+        },
+        "error": {
+          "type": ["string", "null"]
+        }
+      },
+      "additionalProperties": false
+    },
     "nonempty": {
       "type": "string",
       "minLength": 1
@@ -1254,6 +989,18 @@
         "memoryContext": {
           "type": "string",
           "maxLength": 48000
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "applicationId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "skillId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "sessionCheckpoint": {
+          "$ref": "#/$defs/sessionCheckpoint"
         }
       }
     },
@@ -1282,6 +1029,18 @@
         "memoryContext": {
           "type": "string",
           "maxLength": 48000
+        },
+        "workspaceId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "applicationId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "skillId": {
+          "$ref": "#/$defs/nonempty"
+        },
+        "sessionCheckpoint": {
+          "$ref": "#/$defs/sessionCheckpoint"
         }
       }
     },
@@ -1719,32 +1478,6 @@
           "const": "request"
         },
         "kind": {
-          "const": "desktop.result"
-        },
-        "payload": {
-          "type": "object",
-          "required": ["operationId", "result"],
-          "properties": {
-            "operationId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "result": {
-              "$ref": "#/$defs/desktopResult"
-            },
-            "permissions": {
-              "$ref": "#/$defs/desktopPermissions"
-            }
-          },
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "properties": {
-        "direction": {
-          "const": "request"
-        },
-        "kind": {
           "const": "health.check"
         },
         "payload": {
@@ -2053,6 +1786,19 @@
           "const": "request"
         },
         "kind": {
+          "const": "memory.context.resolved"
+        },
+        "payload": {
+          "$ref": "#/$defs/memoryContextResolved"
+        }
+      }
+    },
+    {
+      "properties": {
+        "direction": {
+          "const": "request"
+        },
+        "kind": {
           "const": "browser.login.open"
         },
         "payload": {
@@ -2119,19 +1865,6 @@
         },
         "payload": {
           "type": "object"
-        }
-      }
-    },
-    {
-      "properties": {
-        "direction": {
-          "const": "response"
-        },
-        "kind": {
-          "const": "desktop.acknowledged"
-        },
-        "payload": {
-          "$ref": "#/$defs/ack"
         }
       }
     },
@@ -2369,6 +2102,19 @@
           "const": "response"
         },
         "kind": {
+          "const": "memory.context.received"
+        },
+        "payload": {
+          "$ref": "#/$defs/accepted"
+        }
+      }
+    },
+    {
+      "properties": {
+        "direction": {
+          "const": "response"
+        },
+        "kind": {
           "const": "browser.login.accepted"
         },
         "payload": {
@@ -2460,69 +2206,6 @@
           "const": "event"
         },
         "kind": {
-          "const": "desktop.cancelled"
-        },
-        "payload": {
-          "type": "object",
-          "required": ["operationId", "taskId"],
-          "properties": {
-            "operationId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "taskId": {
-              "$ref": "#/$defs/nonempty"
-            }
-          },
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "properties": {
-        "direction": {
-          "const": "event"
-        },
-        "kind": {
-          "const": "desktop.request"
-        },
-        "payload": {
-          "type": "object",
-          "required": ["operationId", "taskId", "attemptId", "inputJson", "inputDigest", "action"],
-          "properties": {
-            "operationId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "taskId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "attemptId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "inputJson": {
-              "type": "string",
-              "maxLength": 24000
-            },
-            "inputDigest": {
-              "type": "string",
-              "pattern": "^sha256:[a-f0-9]{64}$"
-            },
-            "approvalId": {
-              "$ref": "#/$defs/nonempty"
-            },
-            "action": {
-              "$ref": "#/$defs/desktopAction"
-            }
-          },
-          "additionalProperties": false
-        }
-      }
-    },
-    {
-      "properties": {
-        "direction": {
-          "const": "event"
-        },
-        "kind": {
           "const": "fixture.echo"
         },
         "payload": {
@@ -2540,6 +2223,32 @@
         },
         "payload": {
           "$ref": "#/$defs/memoryCandidateSubmit"
+        }
+      }
+    },
+    {
+      "properties": {
+        "direction": {
+          "const": "event"
+        },
+        "kind": {
+          "const": "voice.session.checkpoint"
+        },
+        "payload": {
+          "$ref": "#/$defs/sessionCheckpoint"
+        }
+      }
+    },
+    {
+      "properties": {
+        "direction": {
+          "const": "event"
+        },
+        "kind": {
+          "const": "memory.context.resolve"
+        },
+        "payload": {
+          "$ref": "#/$defs/memoryContextResolve"
         }
       }
     },

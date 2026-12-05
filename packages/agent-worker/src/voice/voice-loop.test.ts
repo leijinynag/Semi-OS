@@ -82,6 +82,76 @@ function turn(action: "prompt" | "steer" | "follow_up" = "prompt") {
   };
 }
 
+test("voice turns recall memory context after stt.final before prompting Pi", async () => {
+  const runtime = new VoiceRuntimeFixture();
+  runtime.prompt = async (input: { taskId: string; text: string; memoryContext?: string }) => {
+    runtime.calls.push(`prompt:${input.text}:${String(input.memoryContext ?? "")}`);
+  };
+  const loop = new VoiceLoop({
+    runtime,
+    stt: new FakeSttProvider("项目配置经验"),
+    tts: new FakeTtsProvider(),
+    emit: () => {},
+    resolveMemoryContext: async (input) => {
+      assert.equal(input.text, "项目配置经验");
+      return "[context]\n增强记忆";
+    },
+  });
+  await loop.run(turn());
+  assert.deepEqual(runtime.calls, [
+    "start:session_voice",
+    "prompt:项目配置经验:[context]\n增强记忆",
+  ]);
+  await loop.dispose();
+});
+
+test("memory context recall failure falls back to the base context", async () => {
+  const runtime = new VoiceRuntimeFixture();
+  runtime.prompt = async (input: { taskId: string; text: string; memoryContext?: string }) => {
+    runtime.calls.push(`prompt:${input.text}:${String(input.memoryContext ?? "none")}`);
+  };
+  const loop = new VoiceLoop({
+    runtime,
+    stt: new FakeSttProvider("项目配置经验"),
+    tts: new FakeTtsProvider(),
+    emit: () => {},
+    resolveMemoryContext: async () => {
+      throw new Error("host unavailable");
+    },
+  });
+  await loop.run(turn());
+  assert.deepEqual(runtime.calls, ["start:session_voice", "prompt:项目配置经验:none"]);
+  await loop.dispose();
+});
+
+test("passes checkpoint into first session start and emits a checkpoint after the turn", async () => {
+  const runtime = new VoiceRuntimeFixture();
+  const checkpoint = {
+    sessionId: "session_voice",
+    sequence: 7,
+    data: { runtime: "pi", runtimeSessionFile: "/tmp/s.jsonl" },
+  };
+  const started: Array<{ checkpoint?: unknown }> = [];
+  runtime.startSession = async (input) => {
+    started.push(input);
+    return { sessionId: input.sessionId };
+  };
+  runtime.checkpoint = async () => checkpoint;
+  const saved: unknown[] = [];
+  const loop = new VoiceLoop({
+    runtime,
+    stt: new FakeSttProvider("继续项目"),
+    tts: new FakeTtsProvider(),
+    emit: () => {},
+    onSessionCheckpoint: (value) => saved.push(value),
+  });
+  await loop.run({ ...turn(), sessionCheckpoint: checkpoint });
+  assert.equal(started.length, 1);
+  assert.equal(started[0]?.checkpoint, checkpoint);
+  assert.deepEqual(saved, [checkpoint]);
+  await loop.dispose();
+});
+
 test("missing speech markers preserve only the final post-tool text", async () => {
   const runtime = new VoiceRuntimeFixture();
   const tts = new FakeTtsProvider();

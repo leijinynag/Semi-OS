@@ -27,7 +27,6 @@
 - [详细设计](../DESIGN.md) 第 4.3 节
 - [决策记录](../DECISIONS.md)
 - 包内说明：`packages/skills/research/SKILL.md`、
-  `packages/skills/desktop/SKILL.md`、
   `packages/skills/collaboration/SKILL.md`
 
 ## 待补

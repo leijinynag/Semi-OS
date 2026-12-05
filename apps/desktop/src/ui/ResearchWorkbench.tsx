@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { parseWorkflowSnapshot, type RequestPayloads } from "@semi-os/protocol";
+import { parseWorkflowSnapshot } from "@semi-os/protocol";
 import {
   useCallback,
   useEffect,
@@ -31,7 +31,7 @@ import {
   type SessionMenuPosition,
 } from "./SessionControls";
 import { useWorkflows, WorkflowPanel } from "./WorkflowPanel";
-import { DesktopPermissions } from "./DesktopPermissions";
+import { MicrophonePermission } from "./MicrophonePermission";
 import { BrowserHandoffPanel } from "./BrowserHandoffPanel";
 import { MemoryControls } from "./MemoryControls";
 
@@ -69,41 +69,6 @@ interface WorkerMessage {
   kind: string;
   payload: Record<string, unknown>;
 }
-type DesktopResult = RequestPayloads["desktop.result"]["result"];
-type DesktopPermissions = NonNullable<RequestPayloads["desktop.result"]["permissions"]>;
-interface DesktopUiState {
-  operationId?: string;
-  taskId?: string;
-  status: DesktopResult["status"];
-  summary: string;
-  leaseGeneration: number;
-  permissions?: DesktopPermissions;
-  observation?: DesktopResult["observation"];
-  evidence?: string;
-  recoveryStage: string;
-  updatedAtMs: number;
-}
-
-const desktopStatusLabels: Record<DesktopUiState["status"], string> = {
-  observed: "已观察",
-  verified: "已验证",
-  needs_user: "待处理",
-  unknown: "结果未知",
-  failure: "失败",
-};
-
-function desktopStatusTone(status: DesktopUiState["status"]) {
-  if (status === "verified" || status === "observed") return "complete";
-  if (status === "needs_user" || status === "unknown") return "attention";
-  return "idle";
-}
-
-function desktopCanMutate(state: DesktopUiState) {
-  return Boolean(
-    state.permissions?.accessibility === "granted" && state.permissions.takeoverDetection,
-  );
-}
-
 function statusFor(
   workflow: ReturnType<typeof useWorkflows>["workflows"][number] | undefined,
   confirmation: boolean,
@@ -234,8 +199,6 @@ export function ResearchWorkbench() {
   }>();
   const moreButton = useRef<HTMLButtonElement>(null);
   const closeDetailsButton = useRef<HTMLButtonElement>(null);
-  const [desktopState, setDesktopState] = useState<DesktopUiState>();
-  const [desktopControlPending, setDesktopControlPending] = useState(false);
   useEffect(() => {
     let active = true;
     const subscription = listen<unknown>("host://workflow-notice", ({ payload }) => {
@@ -254,31 +217,6 @@ export function ResearchWorkbench() {
           status: String(value.status),
         });
     });
-    return () => {
-      active = false;
-      void subscription.then((stop) => stop()).catch(() => {});
-    };
-  }, []);
-  useEffect(() => {
-    let active = true;
-    const update = (value: unknown) => {
-      if (!value || typeof value !== "object") return;
-      const next = value as DesktopUiState;
-      if (
-        typeof next.status !== "string" ||
-        typeof next.summary !== "string" ||
-        typeof next.leaseGeneration !== "number"
-      )
-        return;
-      if (active) setDesktopState(next);
-    };
-    const subscription = listen<unknown>("host://desktop-state", ({ payload }) => update(payload));
-    void subscription
-      .then(() => invoke<DesktopUiState | null>("get_desktop_state"))
-      .then((value) => {
-        if (active && value) update(value);
-      })
-      .catch(() => {});
     return () => {
       active = false;
       void subscription.then((stop) => stop()).catch(() => {});
@@ -562,17 +500,6 @@ export function ResearchWorkbench() {
       setError("无法打开浏览器，请检查 Worker 是否已就绪");
     }
   }
-  async function controlDesktop(action: "pause" | "cancel" | "resume" | "recheck") {
-    if (desktopControlPending) return;
-    setDesktopControlPending(true);
-    try {
-      await invoke("control_desktop", { action });
-    } catch {
-      setError("桌面控制未完成，请查看当前状态后重试");
-    } finally {
-      setDesktopControlPending(false);
-    }
-  }
   async function selectSource(source: Source) {
     const generation = ++selectionGeneration.current;
     setArtifact(undefined);
@@ -734,42 +661,6 @@ export function ResearchWorkbench() {
             confirmation={Boolean(confirmation)}
             onOpenDetails={() => setDetailsOpen(true)}
           />
-          {desktopState && (
-            <section className={`desktop-state-card is-${desktopStatusTone(desktopState.status)}`}>
-              <div className="desktop-state-heading">
-                <strong>桌面</strong>
-                <span>{desktopStatusLabels[desktopState.status]}</span>
-              </div>
-              <p>{desktopState.summary}</p>
-              {desktopState.observation && (
-                <dl className="desktop-state-meta">
-                  <div>
-                    <dt>目标</dt>
-                    <dd>{desktopState.observation.title || desktopState.observation.bundleId}</dd>
-                  </div>
-                  <div>
-                    <dt>观察</dt>
-                    <dd>{desktopState.observation.version}</dd>
-                  </div>
-                </dl>
-              )}
-              {desktopState.evidence && <small>{desktopState.evidence}</small>}
-              {desktopState.permissions && !desktopState.permissions.takeoverDetection && (
-                <small className="desktop-state-warning">
-                  人工接管监听不可用，新的桌面变更不会派发。
-                </small>
-              )}
-              {desktopState.status === "unknown" && (
-                <button
-                  type="button"
-                  disabled={desktopControlPending}
-                  onClick={() => void controlDesktop("recheck")}
-                >
-                  重新检查
-                </button>
-              )}
-            </section>
-          )}
           {workflowNotice && (
             <div role="status" className="context-preview">
               <button
@@ -854,101 +745,6 @@ export function ResearchWorkbench() {
           {workflows.map((item) => (
             <WorkflowPanel key={`${item.plan.workflowId}:${item.plan.version}`} workflow={item} />
           ))}
-          {desktopState && (
-            <details className="context-section" open>
-              <summary>桌面状态</summary>
-              <div className="desktop-details">
-                <p className={`desktop-state-line is-${desktopStatusTone(desktopState.status)}`}>
-                  {desktopStatusLabels[desktopState.status]} · {desktopState.summary}
-                </p>
-                <dl className="desktop-state-meta">
-                  <div>
-                    <dt>操作</dt>
-                    <dd>{desktopState.operationId ?? "无"}</dd>
-                  </div>
-                  <div>
-                    <dt>租约</dt>
-                    <dd>{desktopState.leaseGeneration}</dd>
-                  </div>
-                  <div>
-                    <dt>恢复阶段</dt>
-                    <dd>{desktopState.recoveryStage}</dd>
-                  </div>
-                  {desktopState.observation && (
-                    <>
-                      <div>
-                        <dt>应用</dt>
-                        <dd>{desktopState.observation.bundleId}</dd>
-                      </div>
-                      <div>
-                        <dt>窗口</dt>
-                        <dd>
-                          {desktopState.observation.title || desktopState.observation.windowId}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt>元素</dt>
-                        <dd>{desktopState.observation.elements.length}</dd>
-                      </div>
-                    </>
-                  )}
-                </dl>
-                {desktopState.permissions && (
-                  <div className="desktop-permission-summary">
-                    <p>
-                      Accessibility: {desktopState.permissions.accessibility} · 接管监听:{" "}
-                      {desktopState.permissions.takeoverDetection ? "可用" : "不可用"}
-                    </p>
-                    <p>
-                      视觉回退:{" "}
-                      {desktopState.permissions.visualFallback.status === "available"
-                        ? "可用"
-                        : "不可用"}
-                      {" · "}
-                      {desktopState.permissions.visualFallback.reason}
-                    </p>
-                    {desktopState.permissions.screenRecording === "granted" &&
-                      desktopState.permissions.visualFallback.status !== "available" && (
-                        <p>屏幕录制权限不等于视觉定位能力。</p>
-                      )}
-                  </div>
-                )}
-                {desktopState.evidence && <p>{desktopState.evidence}</p>}
-                <div className="desktop-state-actions">
-                  <button
-                    type="button"
-                    disabled={desktopControlPending}
-                    onClick={() => void controlDesktop("recheck")}
-                  >
-                    重新观察
-                  </button>
-                  {desktopCanMutate(desktopState) && desktopState.status !== "needs_user" && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={desktopControlPending}
-                        onClick={() => void controlDesktop("pause")}
-                      >
-                        暂停
-                      </button>
-                      <button
-                        type="button"
-                        disabled={desktopControlPending}
-                        onClick={() => void controlDesktop("cancel")}
-                      >
-                        取消
-                      </button>
-                    </>
-                  )}
-                  {!desktopCanMutate(desktopState) && (
-                    <small className="desktop-state-warning">
-                      需要 Accessibility 与人工接管监听权限后才能执行桌面变更。
-                    </small>
-                  )}
-                </div>
-              </div>
-            </details>
-          )}
           {current?.steps.length ? (
             <details className="context-section" open>
               <summary>
@@ -1087,7 +883,7 @@ export function ResearchWorkbench() {
           <span>浏览器登录</span>
           <LinkIcon size={17} />
         </button>
-        {settingsOpen && <DesktopPermissions />}
+        {settingsOpen && <MicrophonePermission />}
         {error && (
           <p className="research-error" role="alert">
             {error}

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { EventPayloads } from "@semi-os/protocol";
 import type { ToolExecutionReceipt } from "@semi-os/tool-sdk";
 
@@ -107,6 +108,31 @@ export function experienceScopeId(value: unknown): string | undefined {
     return undefined;
   }
   return trimmed;
+}
+
+/**
+ * 把真实 `cwd` 推导为跨语言一致的工作区 ID。
+ *
+ * Rust 的 `workspace_scope_id_from_cwd` 使用同一算法：无空格短路径保持原样；
+ * 含空格的 macOS 默认工作区路径不再被直接拒绝，而是用 sha256 前 16 个 hex 字符
+ * 组成固定 19 字符的 `ws_` ID。两端必须逐字节一致，否则同一路径会在 Host 和
+ * Worker 被记成两个工作区，经验写回与范围绑定仍会静默分裂。
+ */
+export function workspaceScopeIdFromCwd(cwd: unknown): string | undefined {
+  if (typeof cwd !== "string") return undefined;
+  const trimmed = cwd.trim();
+  if (
+    !trimmed ||
+    [...trimmed].some(
+      (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127,
+    )
+  ) {
+    return undefined;
+  }
+  // 去掉末尾路径分隔符，但保留 `/` 或 `\` 这样的单字符根目录。
+  const normalized = trimmed.replace(/[\\/]+$/u, "") || trimmed;
+  if (!/\s/u.test(normalized) && [...normalized].length <= 128) return normalized;
+  return `ws_${createHash("sha256").update(normalized, "utf8").digest("hex").slice(0, 16)}`;
 }
 
 /** 整段都成功且每一步都有独立验证时，才是可复用的完成。 */

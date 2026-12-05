@@ -319,7 +319,7 @@ validatorAjv.addSchema({ $id: DEFS_ID, $defs: wireSchema.$defs });
 for (const [direction, kinds] of Object.entries(messages)) {
   for (const [kind, payload] of Object.entries(kinds)) {
     const ref = `urn:semi-os:${direction}:${kind}`;
-    // kind 可能带点号（如 desktop.result），导出名只能是合法标识符。
+    // kind 可能带点号（如 workflow.request），导出名只能是合法标识符。
     const exportName = `${direction}_${kind}`.replace(/[^A-Za-z0-9_]/g, "_");
     if (exportOwner.has(exportName)) {
       throw new Error(

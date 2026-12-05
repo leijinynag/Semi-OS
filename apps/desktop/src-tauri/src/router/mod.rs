@@ -262,3 +262,51 @@ pub(super) fn handle_memory_candidate_message(
         .send(reply)?;
     Ok(true)
 }
+
+/// 语音转写后的只读记忆召回。Host 直接回 `memory.context.resolved`，不进
+/// 前端语音状态机，也不广播到 WebView。
+pub(super) fn handle_memory_context_resolve_message(
+    app: &tauri::AppHandle,
+    message: &Envelope,
+) -> Result<bool, String> {
+    let state = app.state::<Arc<DesktopState>>();
+    let reply = match state.storage.lock() {
+        Ok(mut guard) => {
+            semi_os_host::memory_context::dispatch_memory_context_resolve(guard.as_mut(), message)
+        }
+        Err(_) => semi_os_host::memory_context::dispatch_memory_context_resolve(None, message),
+    };
+    let Some(reply) = reply else {
+        return Ok(false);
+    };
+    state
+        .worker
+        .lock()
+        .map_err(|_| "worker unavailable")?
+        .as_ref()
+        .ok_or("worker unavailable")?
+        .send(reply)?;
+    Ok(true)
+}
+
+/// 前台 Pi 会话 checkpoint 由 Host 持久化，不向前端广播。
+pub(super) fn handle_session_checkpoint_message(
+    app: &tauri::AppHandle,
+    message: &Envelope,
+) -> Result<bool, String> {
+    if !matches!(
+        message,
+        Envelope::Event { kind, .. } if kind == "voice.session.checkpoint"
+    ) {
+        return Ok(false);
+    }
+    let state = app.state::<Arc<DesktopState>>();
+    let now = unix_time_ms();
+    let mut guard = state.storage.lock().map_err(|_| "storage unavailable")?;
+    semi_os_host::voice::persist_session_checkpoint(
+        guard.as_mut().ok_or("storage unavailable")?,
+        message,
+        now,
+    )?;
+    Ok(true)
+}

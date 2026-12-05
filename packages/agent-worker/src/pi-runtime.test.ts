@@ -9,10 +9,9 @@ import type {
   ExtensionAPI,
   ExtensionFactory,
   ResourceLoader,
-  SessionManager,
   ToolDefinition as PiToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { createAgentSession } from "@earendil-works/pi-coding-agent";
+import { createAgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai/compat";
 import type { ToolDefinition, ToolExecutionReceipt } from "@semi-os/tool-sdk";
 import { AgentRuntimeStateError, type AgentCheckpoint } from "./runtime.ts";
@@ -803,5 +802,113 @@ test("official ResourceLoader replaces product identity and loads only built-in 
     await runtime.dispose();
   } finally {
     await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("default session manager opens a valid checkpoint file", async () => {
+  const root = await mkdtemp(join(tmpdir(), "semi-os-pi-checkpoint-"));
+  const sessionDir = join(root, "sessions");
+  const cwd = join(root, "cwd");
+  await mkdir(sessionDir, { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  const fixture = createSessionFixture();
+  try {
+    const file = join(sessionDir, "valid.jsonl");
+    await writeFile(file, "");
+    const runtime = new PiAgentRuntime({
+      sessionDir,
+      createSession: (async () => ({
+        session: fixture.session,
+        extensionsResult: { extensions: [] },
+      })) as never,
+      createResourceLoader: emptyResources,
+    });
+    await runtime.startSession({
+      sessionId: "session_product",
+      cwd,
+      tools: [],
+      checkpoint: {
+        sessionId: "session_product",
+        sequence: 0,
+        data: { runtime: "pi", runtimeSessionFile: file },
+      },
+    });
+    assert.equal((await runtime.checkpoint()).data.runtimeSessionFile, file);
+    await runtime.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("missing checkpoint file falls back to a new Pi session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "semi-os-pi-missing-"));
+  const sessionDir = join(root, "sessions");
+  const cwd = join(root, "cwd");
+  const missing = join(sessionDir, "missing.jsonl");
+  const fixture = createSessionFixture();
+  try {
+    const runtime = new PiAgentRuntime({
+      sessionDir,
+      createSession: (async () => ({
+        session: fixture.session,
+        extensionsResult: { extensions: [] },
+      })) as never,
+      createResourceLoader: emptyResources,
+    });
+    await runtime.startSession({
+      sessionId: "session_product",
+      cwd,
+      tools: [],
+      checkpoint: {
+        sessionId: "session_product",
+        sequence: 0,
+        data: { runtime: "pi", runtimeSessionFile: missing },
+      },
+    });
+    const checkpoint = await runtime.checkpoint();
+    assert.notEqual(checkpoint.data.runtimeSessionFile, missing);
+    assert.ok(
+      typeof checkpoint.data.runtimeSessionFile === "string" &&
+        checkpoint.data.runtimeSessionFile.length > 0,
+    );
+    await runtime.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("corrupt checkpoint file falls back to a new Pi session", async () => {
+  const root = await mkdtemp(join(tmpdir(), "semi-os-pi-corrupt-"));
+  const sessionDir = join(root, "sessions");
+  const cwd = join(root, "cwd");
+  await mkdir(sessionDir, { recursive: true });
+  await mkdir(cwd, { recursive: true });
+  const corrupt = join(sessionDir, "corrupt.jsonl");
+  await writeFile(corrupt, "{not-json\n");
+  const fixture = createSessionFixture();
+  try {
+    const runtime = new PiAgentRuntime({
+      sessionDir,
+      createSession: (async () => ({
+        session: fixture.session,
+        extensionsResult: { extensions: [] },
+      })) as never,
+      createResourceLoader: emptyResources,
+    });
+    await runtime.startSession({
+      sessionId: "session_product",
+      cwd,
+      tools: [],
+      checkpoint: {
+        sessionId: "session_product",
+        sequence: 0,
+        data: { runtime: "pi", runtimeSessionFile: corrupt },
+      },
+    });
+    const checkpoint = await runtime.checkpoint();
+    assert.notEqual(checkpoint.data.runtimeSessionFile, corrupt);
+    await runtime.dispose();
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

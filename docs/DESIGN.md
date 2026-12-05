@@ -20,9 +20,8 @@ The MVP supports three representative task families:
    the findings and report the result by voice.
 2. Coding work: delegate a repository task to a local coding agent, monitor its
    progress, interrupt or steer it, and report the verified outcome.
-3. General computer work: open an application, operate a macOS application or
-   use Lark CLI for a supported operation. WeChat-specific automation is
-   deferred until the generic application path is reliable.
+3. Lark work: use the authenticated Lark CLI for supported document and
+   messaging operations.
 
 The proposed runtime is `Tauri + React + Rust Host + supervised Node Agent
 Worker`. Pi is embedded through an adapter and remains the unified reasoning
@@ -127,7 +126,7 @@ The first release succeeds when a user can:
 - ask for a multi-site research report and hear a sourced synthesis;
 - describe a requirement in the current project and have a local coding agent
   work on it through a PTY-like interaction;
-- let the agent use browser, native desktop, Lark CLI and coding tools;
+- let the agent use browser, Lark CLI and coding tools;
 - interrupt with a new instruction without losing the task context;
 - approve or reject external side effects;
 - recover from ordinary process/network failures;
@@ -140,7 +139,7 @@ The first release succeeds when a user can:
 - It is not a universal cross-platform automation engine on day one.
 - It is not a plugin marketplace.
 - It does not promise WeChat automation in the first release.
-- It does not treat screenshots as the only desktop control surface.
+- It does not automate other native desktop applications.
 - It does not expose raw chain-of-thought or every internal tool call.
 - It does not claim success from an assistant sentence without verification.
 
@@ -331,10 +330,9 @@ Recommended frontend stack:
 Rust is the local authority and supervisor:
 
 - app lifecycle, tray, windows and global shortcut;
-- microphone and macOS permission checks;
+- microphone permission checks;
 - Keychain-backed secret references;
 - SQLite connection, migrations and transaction boundaries;
-- native desktop observation/action adapters;
 - policy enforcement for privileged tool calls;
 - spawn, monitor and restart the Node worker;
 - map worker events onto Tauri events;
@@ -423,8 +421,7 @@ Pi built-ins such as file reading/writing and shell execution should not be
 duplicated without a policy reason. Semi-OS adds tools Pi does not natively own:
 
 - browser: `browser_open`, `browser_click`, `browser_type`, `browser_extract`;
-- desktop: `desktop_observe`, `desktop_click`, `desktop_type`, `desktop_key`,
-  `desktop_scroll`, `desktop_focus_window`, `desktop_launch_app`;
+- Lark CLI: document search and reading, conversation lookup, and confirmed text sending;
 - confirmation: internal policy-controlled approval requests;
 - coding delegation: start/observe/steer/cancel a local coding-agent task;
 - memory: scoped recall, automatic memory writes and memory proposals where a
@@ -677,51 +674,14 @@ profile must stay in the user data directory with restrictive permissions.
 - 此恢复协议仅用于具备 Space 接管能力的后端；Playwright 继续返回原有
   `needs_user` 结果，不展示无法完成的 Ego 恢复流程。
 
-### 6.3 Native desktop automation
+### 6.3 Lark CLI
 
-macOS MVP uses Accessibility APIs for semantic observation and actions.
-Screen capture plus vision is a fallback for surfaces without useful semantics.
+4C 只保留独立的 Lark CLI 路径，不控制 Lark 客户端窗口，也不依赖 macOS
+辅助功能、输入监控或屏幕录制权限。原生应用自动化及其验收已移出范围，历史记录
+见 `docs/4C-VALIDATION.md`。真实 Lark 搜索、读取与发送仍需使用已认证账户和
+测试会话验收。
 
-Each desktop step follows:
-
-1. observe the active application/window;
-2. resolve one target semantically, visually if necessary;
-3. execute exactly one atomic action;
-4. observe again;
-5. verify expected state or return a structured mismatch.
-
-The agent cannot submit an opaque multi-action script to the desktop driver.
-Scripts may exist inside trusted Skills, but privileged actions still cross the
-same per-action policy and receipt boundary.
-
-#### 4C Implementation Boundary
-
-桌面工具通过独立 `desktop.request/result` 协议进入 Rust Host。Node 不保留
-AX 原生句柄，也不执行系统脚本。Host 保存短时、启动代次隔离的语义引用，
-执行前重新核对前台窗口和唯一目标。桌面租约不由模型参数授予；未完成可信
-风险分类的变更使用准确参数的真人批准。观察不代表桌面占用授权。
-
-监听真实用户输入的回调只更新原子代次，不等待服务锁。代次变化使租约和引用
-失效，后续操作需要用户明确恢复并重新观察。取消、退出和 Worker 重启废弃
-旧引用；已进入系统的原子动作不能被宣称撤销。持久动作阶段区分未派发、
-可能已派发与验证完成，RPC 重放只返回原回执，不再次触发原生调用。
-
-权限预检不弹窗，授权/系统设置入口只由客户端用户触发。屏幕录制和麦克风
-不是语义读取的前置条件；人工接管监听不可用时禁止变更。尚无可核验原生
-实现的动作、截图上传和视觉路径明确阻塞，不将工具注册当作能力验收通过。
-
-前台观察优先由 NSWorkspace 确定真实前台 PID，再创建应用级 AX 根；焦点窗口
-无值时只退回同应用的主窗口。权限拒绝、无窗口、AX 通信失败和前台切换分别
-反馈，不把全部观察失败误报为未授权。输入监听失效后普通状态刷新不会重建；
-用户明确重新检查、完成授权或恢复时先作废旧租约/引用，再重建监听，不复活
-旧批准，也不因重新检查权限而自动恢复暂停中的任务。
-
-#### 4C validation boundary
-
-4C 的自动验证与真人原生验收分开记录在 `docs/4C-VALIDATION.md`。确定性
-Fixture 可以证明权限降级、观察引用新鲜度、单动作和 Host 读回策略，但不能
-证明真实 macOS Accessibility 树、TextEdit 输入、用户接管或视觉模型能力。
-Screen Recording 只表示系统允许采集屏幕，不表示当前模型能够解释图像。
+工具使用结构化参数和 CLI 本地认证；发送须绑定准确收件方与内容的用户确认。
 Lark `userId` 发送超时没有稳定的会话历史查询路径时必须保持
 `unknown_send`，不能用空 `chatId` 伪造对账。
 
@@ -847,11 +807,10 @@ it happens after a request may have reached an external system:
 4. classify as `succeeded`, `failed` or `needs_user`;
 5. explain uncertainty plainly.
 
-### 7.4 First-run permission center
+### 7.4 Microphone permission
 
-The client checks microphone, Accessibility and Screen Recording permission.
-Missing permission disables only dependent capabilities. The UI explains the
-reason and opens the relevant System Settings page.
+The client can check microphone authorization and, on explicit user action,
+request it or open System Settings. Text chat remains available without it.
 
 ## 8. Task model and recovery
 
@@ -1141,7 +1100,6 @@ Semi-OS/
 │   └── desktop/              # React UI and Tauri app
 ├── crates/
 │   ├── host/                 # Rust commands, supervisor and policy
-│   ├── desktop-macos/        # Accessibility and screen observation
 │   └── storage/              # SQLite schema and repositories
 ├── packages/
 │   ├── agent-worker/         # Pi adapter and orchestration
@@ -1193,23 +1151,20 @@ The following workstreams can proceed concurrently after Milestone 0:
   voice briefing.
 - **Coding:** common PTY-like terminal adapter, first provider adapters,
   steering, progress streaming and repository verification.
-- **Desktop/Lark:** macOS permission center, semantic observation, atomic
-  actions, generic application operations and stable Lark CLI commands.
+- **Lark:** structured CLI commands and verified messaging outcomes.
 - **Shared runtime:** dynamic tools, TaskRun events, receipts, verification,
   cloud STT/TTS/LLM adapters and client timeline.
 
 Combined exit criterion: each workstream completes one representative task with
 evidence, and all three tasks use the same voice-to-Pi-to-TaskRun lifecycle.
 
-### Milestone 3: native desktop and recovery hardening
+### Milestone 3: recovery hardening
 
-- screenshot fallback;
 - confirmation binding, unknown outcome and reconciliation;
 - process, network and stale-target recovery across all workstreams.
 
 Exit criterion: each workstream has a tested failure/recovery path and a
-generic application workflow crosses a confirmation gate without duplicate
-side effects.
+Lark message crosses a confirmation gate without duplicate side effects.
 
 ### Milestone 4: useful memory
 

@@ -15,13 +15,14 @@
 //! 偏好写入不修改人格表，人格指纹也不会因偏好变化而改变。
 
 use crate::memory_controls::CLIENT_USER_ID;
-use semi_os_protocol::Envelope;
+use semi_os_protocol::{Envelope, EnvelopeContext};
 use semi_os_storage::{
     memory_text, recall_tokens, MemoryLayer, MemoryLink, MemoryPack, MemoryPackEntry,
     MemoryPackRequest, MemoryPackSlot, MemoryPackStage, MemoryRecallNote, MemoryRecallScope,
     MemoryRecordKind, MemoryRelation, MemoryScope, MemorySource, Storage, StorageResult,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -69,31 +70,100 @@ pub fn build_turn_memory_context(storage: &Storage) -> StorageResult<Option<Stri
     Ok(render_plan(storage, &plan)?.map(|(text, _)| text))
 }
 
+/// 把 `cwd` 推导为跨语言一致的工作区 ID。
+///
+/// 无空格的短路径保持原样，兼容既有测试与显式工作区 ID。macOS 默认工作区
+/// 常带空格（如 `~/Library/Application Support/...`），会被 `valid_scope_id`
+/// 拒绝，导致 100% 经验写回和 `cwd` 范围绑定静默失效；这里改为与 TypeScript
+/// 端逐字节一致的 sha256 前缀，Rust 与 Worker 对同一路径得到同一个 19 字符 ID。
+pub fn workspace_scope_id_from_cwd(cwd: &str) -> Option<String> {
+    let trimmed = cwd.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    // 去掉末尾多余路径分隔符，但保留 `/` 或 `\` 这样的单字符根目录。
+    let normalized = trimmed.trim_end_matches(['/', '\\']);
+    let normalized = if normalized.is_empty() {
+        trimmed
+    } else {
+        normalized
+    };
+    if !normalized.chars().any(char::is_whitespace) && normalized.chars().count() <= 128 {
+        return Some(normalized.to_owned());
+    }
+    Some(format!(
+        "ws_{}",
+        &format!("{:x}", Sha256::digest(normalized.as_bytes()))[..16]
+    ))
+}
+
 /// 按确定性规则决定这一轮的范围和阶段。
 ///
 /// 闲聊即使带了工作区字段也不搜索项目。录音开始还没有原文，不能把项目记忆
 /// 提前塞进首句，也不能为此等待转写。
 pub fn plan_turn_recall(envelope: &Envelope, storage: &Storage) -> StorageResult<TurnRecallPlan> {
     let Some(payload) = user_turn_payload(envelope) else {
-        return Ok(TurnRecallPlan {
-            scope: empty_scope(),
-            context: false,
-            search: false,
-            deep: false,
-            query: String::new(),
-        });
+        return Ok(empty_turn_recall_plan());
     };
     let text = payload
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim();
-    let normalized = normalize_utterance(text);
-    let workspace_field = payload_scope_id(payload, "workspaceId");
-    let application_field = payload_scope_id(payload, "applicationId");
-    let skill_field = payload_scope_id(payload, "skillId");
-    let explicit =
-        workspace_field.is_some() || application_field.is_some() || skill_field.is_some();
+    let task_id = payload
+        .get("taskId")
+        .and_then(Value::as_str)
+        .and_then(valid_scope_id);
+    // cwd 是真实工作区路径，不是显式 ID；macOS 空格路径需走哈希推导而不是拒绝。
+    let cwd = payload
+        .get("cwd")
+        .and_then(Value::as_str)
+        .and_then(workspace_scope_id_from_cwd);
+    plan_recall_from_fields(
+        storage,
+        text,
+        task_id,
+        cwd,
+        payload_scope_id(payload, "workspaceId"),
+        payload_scope_id(payload, "applicationId"),
+        payload_scope_id(payload, "skillId"),
+    )
+}
+
+/// 语音转写完成后由 Host 重跑的只读召回。
+///
+/// 它与前台 `voice.turn.start` 的基础包互补：录音开始时没有文本只能装 Base；
+/// STT 拿到真实转写后，Worker 通过 `memory.context.resolve` 把文本送回 Host，
+/// Host 用同一条确定性规则重新计算范围，把带工作区/搜索命中的上下文回给 Worker，
+/// 再注入 Pi prompt。失败或超时都不能阻断语音首句，Worker 会回退到基础包。
+pub fn dispatch_memory_context_resolve(
+    storage: Option<&mut Storage>,
+    message: &Envelope,
+) -> Option<Envelope> {
+    let Envelope::Event {
+        kind,
+        request_id,
+        payload,
+        ..
+    } = message
+    else {
+        return None;
+    };
+    if kind != "memory.context.resolve" {
+        return None;
+    }
+    let payload = payload.as_object()?;
+    let operation_id = payload
+        .get("operationId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| request_id.0.clone());
+    let text = payload
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
     let task_id = payload
         .get("taskId")
         .and_then(Value::as_str)
@@ -101,7 +171,72 @@ pub fn plan_turn_recall(envelope: &Envelope, storage: &Storage) -> StorageResult
     let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
-        .and_then(valid_scope_id);
+        .and_then(workspace_scope_id_from_cwd);
+
+    let mut memory_context = None;
+    let mut error = None;
+    match storage {
+        Some(storage) => {
+            let recalled = plan_recall_from_fields(
+                storage,
+                text,
+                task_id,
+                cwd,
+                payload_scope_id(payload, "workspaceId"),
+                payload_scope_id(payload, "applicationId"),
+                payload_scope_id(payload, "skillId"),
+            );
+            match recalled {
+                Ok(plan) => match render_plan(storage, &plan) {
+                    Ok(Some((context, notes))) => {
+                        if !notes.is_empty()
+                            && storage.note_memory_recall(&notes, recall_now_ms()).is_err()
+                        {
+                            error = Some("记忆召回痕迹写入失败".into());
+                        }
+                        if error.is_none() {
+                            memory_context = Some(context);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(recall_error) => error = Some(recall_error.to_string()),
+                },
+                Err(recall_error) => error = Some(recall_error.to_string()),
+            }
+        }
+        None => error = Some("storage unavailable".into()),
+    }
+
+    Some(Envelope::Request {
+        protocol_version: 1,
+        request_id: request_id.clone(),
+        kind: "memory.context.resolved".into(),
+        payload: serde_json::json!({
+            "operationId": operation_id,
+            "memoryContext": memory_context,
+            "error": error,
+        }),
+        context: EnvelopeContext {
+            task_id: None,
+            task_run_id: None,
+            trace_id: None,
+        },
+    })
+}
+
+/// 语音转写后召回与前台普通轮次共用的确定性计划函数，避免两条路径逻辑分叉。
+fn plan_recall_from_fields(
+    storage: &Storage,
+    text: &str,
+    task_id: Option<String>,
+    cwd: Option<String>,
+    workspace_field: Option<String>,
+    application_field: Option<String>,
+    skill_field: Option<String>,
+) -> StorageResult<TurnRecallPlan> {
+    let normalized = normalize_utterance(text);
+    let explicit =
+        workspace_field.is_some() || application_field.is_some() || skill_field.is_some();
     let bind = bind_scope(&normalized, explicit);
     let mut scope = empty_scope();
     // 当前轮次的 L0 可以进来，其他任务的记录仍然被范围条件排除。
@@ -126,6 +261,16 @@ pub fn plan_turn_recall(envelope: &Envelope, storage: &Storage) -> StorageResult
         deep: bind && wants_evidence(&normalized) && !query.is_empty(),
         query,
     })
+}
+
+fn empty_turn_recall_plan() -> TurnRecallPlan {
+    TurnRecallPlan {
+        scope: empty_scope(),
+        context: false,
+        search: false,
+        deep: false,
+        query: String::new(),
+    }
 }
 
 /// 在当前范围内搜索记忆摘要。不创建 TaskRun，也不读取 L4 原文。
@@ -892,6 +1037,126 @@ mod tests {
         assert!(!context.contains("rustfmt"));
         assert!(!context.contains("[search]"));
         assert!(storage.load_task("task_voice").unwrap().is_none());
+    }
+
+    #[test]
+    fn workspace_scope_id_hashes_macos_space_path_deterministically() {
+        let path = "/Users/demo/Library/Application Support/com.semios.desktop/agent-workspace";
+        let expected = "ws_4e87baf7822c6910";
+        assert_eq!(workspace_scope_id_from_cwd(path).as_deref(), Some(expected));
+        assert_eq!(
+            workspace_scope_id_from_cwd(&format!("{path}/")).as_deref(),
+            Some(expected)
+        );
+        // 无空格的短路径保持原样，兼容既有测试与显式工作区 ID。
+        assert_eq!(
+            workspace_scope_id_from_cwd("/repo/semi-os").as_deref(),
+            Some("/repo/semi-os")
+        );
+        assert_eq!(workspace_scope_id_from_cwd("/").as_deref(), Some("/"));
+        assert_eq!(workspace_scope_id_from_cwd("  "), None);
+        assert_eq!(workspace_scope_id_from_cwd("a\u{0}b"), None);
+    }
+
+    #[test]
+    fn memory_context_resolve_recalls_macos_workspace_context_and_search() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        seed_macos_project_memory(&mut storage);
+        let message = memory_resolve_event(
+            "/Users/demo/Library/Application Support/com.semios.desktop/agent-workspace",
+            "继续这个项目里上次 rustfmt edition2024 的配置经验",
+        );
+        let reply = dispatch_memory_context_resolve(Some(&mut storage), &message)
+            .expect("memory.context.resolve must produce a reply");
+        let Envelope::Request { kind, payload, .. } = &reply else {
+            panic!("reply must be a request");
+        };
+        assert_eq!(kind, "memory.context.resolved");
+        assert_eq!(payload["operationId"], "req_mem");
+        assert!(payload["error"].is_null());
+        let context = payload["memoryContext"]
+            .as_str()
+            .expect("context must be present");
+        assert!(context.contains("上次在 mac 工作区把 rustfmt 配成 edition2024"));
+        assert!(context.contains("[search]"));
+    }
+
+    #[test]
+    fn memory_context_resolve_keeps_casual_chat_out_of_project_memory() {
+        let mut storage = Storage::open_in_memory().unwrap();
+        seed_macos_project_memory(&mut storage);
+        let message = memory_resolve_event(
+            "/Users/demo/Library/Application Support/com.semios.desktop/agent-workspace",
+            "你好",
+        );
+        let reply = dispatch_memory_context_resolve(Some(&mut storage), &message)
+            .expect("memory.context.resolve must produce a reply");
+        let Envelope::Request { payload, .. } = &reply else {
+            panic!("reply must be a request");
+        };
+        assert!(payload["error"].is_null());
+        assert!(
+            payload["memoryContext"].is_null()
+                || !payload["memoryContext"]
+                    .as_str()
+                    .is_some_and(|context| context.contains("rustfmt"))
+        );
+    }
+
+    #[test]
+    fn memory_context_resolve_reports_error_when_storage_is_missing() {
+        let message = memory_resolve_event("/repo/semi-os", "继续项目里的配置经验");
+        let reply = dispatch_memory_context_resolve(None, &message)
+            .expect("memory.context.resolve must produce a reply");
+        let Envelope::Request { payload, .. } = &reply else {
+            panic!("reply must be a request");
+        };
+        assert_eq!(payload["memoryContext"], Value::Null);
+        assert!(payload["error"].as_str().is_some());
+    }
+
+    fn memory_resolve_event(cwd: &str, text: &str) -> Envelope {
+        Envelope::Event {
+            protocol_version: 1,
+            request_id: semi_os_protocol::RequestId("req_mem".into()),
+            kind: "memory.context.resolve".into(),
+            payload: serde_json::json!({
+                "operationId": "req_mem",
+                "sessionId": "session_a",
+                "taskId": "task_mem",
+                "cwd": cwd,
+                "text": text
+            }),
+            context: semi_os_protocol::EnvelopeContext {
+                task_id: None,
+                task_run_id: None,
+                trace_id: None,
+            },
+        }
+    }
+
+    fn seed_macos_project_memory(storage: &mut Storage) {
+        storage
+            .write_memory(
+                MemoryActor::Agent,
+                &fact(
+                    "episode_macos_rustfmt",
+                    MemoryBody::TaskSummary {
+                        summary: "上次在 mac 工作区把 rustfmt 配成 edition2024".into(),
+                    },
+                    MemoryScope {
+                        user_id: Some("local".into()),
+                        workspace_id: Some("ws_4e87baf7822c6910".into()),
+                        application_id: None,
+                        task_id: None,
+                        skill_id: None,
+                    },
+                    85,
+                    None,
+                ),
+                1,
+            )
+            .unwrap();
     }
 
     #[test]

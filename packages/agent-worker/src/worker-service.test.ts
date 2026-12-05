@@ -4,8 +4,11 @@ import type { Envelope, JsonValue, RequestEnvelope, RequestId } from "@semi-os/p
 import type { AgentRuntimeEvent } from "./runtime.ts";
 import { EventedAgentRuntime } from "./runtime.ts";
 import { FakeSttProvider, FakeTtsProvider } from "./voice/fake-providers.ts";
+import { DashScopeSttProvider } from "./voice/dashscope-stt.ts";
+import { DashScopeTtsProvider } from "./voice/dashscope-tts.ts";
+import { DisabledTtsProvider, UnconfiguredSttProvider } from "./voice/unconfigured-providers.ts";
 import { VoiceLoop, VoiceSessionMismatchError, type VoiceLoopEvent } from "./voice/voice-loop.ts";
-import { WorkerService, type VoiceLoopPort } from "./worker-service.ts";
+import { selectVoiceProviders, WorkerService, type VoiceLoopPort } from "./worker-service.ts";
 import type { BrowserBackend } from "./browser/browser-backend.ts";
 import type { BrowserObservation } from "./browser/browser-service.ts";
 
@@ -242,6 +245,86 @@ test("routes interruption to the active voice loop before acknowledging it", asy
   );
 });
 
+test("passes scope and checkpoint fields to the voice loop", async () => {
+  const turns: Array<Parameters<VoiceLoopPort["run"]>[0]> = [];
+  const service = new WorkerService({
+    emit: () => {},
+    createVoiceLoop: () => ({
+      async run(turn) {
+        turns.push(turn);
+      },
+      async interrupt() {},
+      async dispose() {},
+    }),
+  });
+  await service.handle(
+    request("voice.turn.start", {
+      sessionId: "session_voice",
+      taskId: "task_voice",
+      cwd: "/tmp/semi-os",
+      mimeType: "audio/fake",
+      workspaceId: "repo_semi",
+      applicationId: "TextEdit",
+      skillId: "skill_fmt",
+      sessionCheckpoint: {
+        sessionId: "session_voice",
+        sequence: 2,
+        data: { runtimeSessionFile: "/tmp/x.jsonl" },
+      },
+    }),
+  );
+  assert.equal(turns.length, 1);
+  const turn = turns[0]!;
+  assert.ok(!("text" in turn));
+  if (!("text" in turn)) {
+    assert.equal(turn.workspaceId, "repo_semi");
+    assert.equal(turn.applicationId, "TextEdit");
+    assert.equal(turn.skillId, "skill_fmt");
+    assert.deepEqual(turn.sessionCheckpoint, {
+      sessionId: "session_voice",
+      sequence: 2,
+      data: { runtimeSessionFile: "/tmp/x.jsonl" },
+    });
+  }
+  await service.dispose();
+});
+
+test("acknowledges a valid memory context result", async () => {
+  const service = new WorkerService({
+    emit: () => {},
+    createVoiceLoop: () => ({
+      async run() {},
+      async interrupt() {},
+      async dispose() {},
+    }),
+  });
+  const result = await service.handle(
+    request("memory.context.resolved", {
+      operationId: "req_mem",
+      memoryContext: "增强记忆",
+      error: null,
+    }),
+  );
+  assert.equal(result.kind, "memory.context.received");
+  await service.dispose();
+});
+
+test("rejects a malformed memory context result", async () => {
+  const service = new WorkerService({
+    emit: () => {},
+    createVoiceLoop: () => ({
+      async run() {},
+      async interrupt() {},
+      async dispose() {},
+    }),
+  });
+  await assert.rejects(
+    service.handle(request("memory.context.resolved", { memoryContext: "增强记忆" })),
+    /invalid/i,
+  );
+  await service.dispose();
+});
+
 class ClosedLoopRuntimeFixture extends EventedAgentRuntime {
   readonly prompts: string[] = [];
   readonly contexts: Array<string | undefined> = [];
@@ -346,6 +429,118 @@ test("runs the fake audio acceptance loop through the worker boundary", async ()
       (envelope) => envelope.direction === "event" && envelope.kind === "voice.audio.chunk",
     ),
   );
+});
+
+test("unconfigured voice providers keep text chat silent without audio events", async () => {
+  const emitted: Envelope[] = [];
+  const runtime = new ClosedLoopRuntimeFixture();
+  const service = new WorkerService({
+    emit: (envelope) => emitted.push(envelope),
+    createVoiceLoop: (emit) => {
+      // 空环境模拟既无 DASHSCOPE_API_KEY 也无 SEMI_OS_TTS_VOICE 的降级组合。
+      const providers = selectVoiceProviders({});
+      assert.ok(providers.stt instanceof UnconfiguredSttProvider);
+      assert.ok(providers.tts instanceof DisabledTtsProvider);
+      return new VoiceLoop({
+        runtime,
+        stt: providers.stt,
+        tts: providers.tts,
+        emit,
+      });
+    },
+  });
+  try {
+    await service.handle(
+      request("voice.text.submit", {
+        sessionId: "session_unconfigured",
+        taskId: "task_text",
+        cwd: "/tmp/semi-os",
+        text: "整理资料",
+      }),
+    );
+    await waitFor(() =>
+      emitted.some(
+        (envelope) => envelope.direction === "event" && envelope.kind === "voice.turn.completed",
+      ),
+    );
+    assert.ok(
+      emitted.some(
+        (envelope) => envelope.direction === "event" && envelope.kind === "voice.answer",
+      ),
+    );
+    assert.ok(!emitted.some((envelope) => envelope.kind === "voice.error"));
+    assert.ok(!emitted.some((envelope) => envelope.kind === "voice.audio.chunk"));
+    assert.ok(!emitted.some((envelope) => envelope.kind === "voice.audio.completed"));
+  } finally {
+    await service.dispose();
+  }
+});
+
+test("unconfigured STT reports a structured voice error instead of crashing audio input", async () => {
+  const emitted: Envelope[] = [];
+  const runtime = new ClosedLoopRuntimeFixture();
+  const service = new WorkerService({
+    emit: (envelope) => emitted.push(envelope),
+    createVoiceLoop: (emit) => {
+      const providers = selectVoiceProviders({});
+      return new VoiceLoop({
+        runtime,
+        stt: providers.stt,
+        tts: providers.tts,
+        emit,
+      });
+    },
+  });
+  try {
+    await service.handle(
+      request("voice.turn.start", {
+        sessionId: "session_unconfigured_audio",
+        taskId: "task_audio",
+        cwd: "/tmp/semi-os",
+        mimeType: "audio/fake",
+      }),
+    );
+    await service.handle(
+      request("voice.audio.append", {
+        sequence: 0,
+        audioBase64: Buffer.from("fixture audio").toString("base64"),
+      }),
+    );
+    await service.handle(request("voice.turn.commit", { lastSequence: 0 }));
+
+    await waitFor(() =>
+      emitted.some(
+        (envelope) =>
+          envelope.kind === "voice.error" &&
+          (envelope.payload as { code?: string }).code === "voice_provider_unconfigured",
+      ),
+    );
+    const error = emitted.find((envelope) => envelope.kind === "voice.error")!;
+    assert.equal((error.payload as { code: string }).code, "voice_provider_unconfigured");
+    assert.equal((error.payload as { retryable: boolean }).retryable, false);
+    assert.ok(!runtime.prompts.length, "unconfigured STT must not reach the model");
+  } finally {
+    await service.dispose();
+  }
+});
+
+test("selectVoiceProviders falls back only when credentials are missing", () => {
+  const degraded = selectVoiceProviders({});
+  assert.ok(degraded.stt instanceof UnconfiguredSttProvider);
+  assert.ok(degraded.tts instanceof DisabledTtsProvider);
+
+  const fixture = selectVoiceProviders({
+    SEMI_OS_VOICE_FIXTURE_TRANSCRIPT: "fixture",
+  });
+  assert.ok(fixture.stt instanceof FakeSttProvider);
+  assert.ok(fixture.tts instanceof FakeTtsProvider);
+
+  const configured = selectVoiceProviders({
+    DASHSCOPE_API_KEY: "key",
+    SEMI_OS_TTS_VOICE: "voice_id",
+  });
+  assert.ok(configured.stt instanceof DashScopeSttProvider);
+  assert.ok(configured.tts instanceof DashScopeTtsProvider);
 });
 
 test("reloaded-page turns reuse the Host session and keep the same runtime", async () => {

@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { isAbsolute, resolve, sep } from "node:path";
@@ -365,11 +366,29 @@ export class PiAgentRuntime extends EventedAgentRuntime {
     this.#createSessionManager =
       options.createSessionManager ??
       ((input) => {
+        // Pi 只接受已存在的会话目录；Host 已通过环境变量给出可信路径，
+        // 这里提前创建可避免首次语音轮次因目录缺失而失败。
+        if (this.#sessionDir) {
+          mkdirSync(this.#sessionDir, { recursive: true });
+        }
         const sessionFile = checkpointSessionFile(input.checkpoint);
-        // 有 checkpoint 时必须打开原会话；新建 Session 会丢失中断前上下文。
-        return sessionFile
-          ? SessionManager.open(sessionFile, this.#sessionDir, input.cwd)
-          : SessionManager.create(input.cwd, this.#sessionDir);
+        if (!sessionFile) {
+          return SessionManager.create(input.cwd, this.#sessionDir);
+        }
+        if (existsSync(sessionFile)) {
+          try {
+            return SessionManager.open(sessionFile, this.#sessionDir, input.cwd);
+          } catch (error) {
+            // 旧会话文件损坏或被 Pi 拒绝时不能永久阻塞该会话；回退新建并只输出
+            // 脱敏错误，不把文件内容或敏感路径细节写入日志。
+            process.stderr.write(
+              `[agent-worker] failed to open Pi session, starting a new one: ${error instanceof Error ? error.name : "unknown"}\n`,
+            );
+            return SessionManager.create(input.cwd, this.#sessionDir);
+          }
+        }
+        process.stderr.write("[agent-worker] Pi session file is missing; starting a new session\n");
+        return SessionManager.create(input.cwd, this.#sessionDir);
       });
     this.#createResourceLoader =
       options.createResourceLoader ??

@@ -2,6 +2,13 @@
 
 This file records confirmed product decisions separately from proposals.
 
+## 2026-11-30：移除原生桌面自动化
+
+- 用户取消原生桌面操控。移除原生驱动、桌面工具与租约、权限/观察入口和对应协议；不通过 shell 或 Skill 另行操作原生应用。
+- 保留 Tauri 客户端、悬浮助手、快捷键和独立的麦克风授权；浏览器、Coding Agent 与 Lark CLI 不受范围变更影响。
+- 保留已发布的 SQLite migration 和历史回执，只移除执行和恢复路径。旧 Host 与新 Worker 混用时，已删除的桌面消息按未知 kind 拒绝。
+- 历史 4C 原生桌面验收归档，不再是发布门槛；Lark 真实 CLI 验收独立保留。
+
 ## 2026-10-13：架构加固原则
 
 ### 2026-10-14：已落地边界与验证范围

@@ -14,9 +14,12 @@ import {
 import { PiAgentRuntime } from "./pi-runtime.ts";
 import { readCloudLlmConfig, resolveCloudLlmModel } from "./config/llm.ts";
 import { FakeSttProvider, FakeTtsProvider } from "./voice/fake-providers.ts";
+import { UnconfiguredSttProvider, DisabledTtsProvider } from "./voice/unconfigured-providers.ts";
 import { DashScopeSttProvider } from "./voice/dashscope-stt.ts";
 import { DashScopeTtsProvider } from "./voice/dashscope-tts.ts";
 import { VoiceLoop, VoiceSessionMismatchError, type VoiceLoopEvent } from "./voice/voice-loop.ts";
+import type { SttProvider } from "./voice/stt.ts";
+import type { TtsProvider } from "./voice/tts.ts";
 import { BrowserNeedsUser, type BrowserBackend } from "./browser/browser-backend.ts";
 import { AutomaticBrowserBackend } from "./browser/browser-selector.ts";
 import { createBrowserTools, type BrowserUserWait } from "./browser/browser-tools.ts";
@@ -32,13 +35,13 @@ import {
   experienceScopeId,
   persistVerifiedExperience,
   toolObservationFromReceipt,
+  workspaceScopeIdFromCwd,
   EXPERIENCE_USER_ID,
   type ExperienceObservation,
   type ExperienceScope,
   type ExperienceToolObservation,
 } from "./experience-persistence.ts";
-import { DesktopHost } from "./desktop/desktop-host.ts";
-import { createDesktopTools } from "./desktop/desktop-tools.ts";
+import { MemoryContextHost, type MemoryContextResolvedPayload } from "./memory-context.ts";
 import { LarkService } from "./lark/lark-service.ts";
 import { createLarkTools } from "./lark/lark-tools.ts";
 import { ToolRegistry } from "@semi-os/tool-sdk";
@@ -128,7 +131,7 @@ export class WorkerService {
   #activeSessionId?: string;
   readonly #researchHost: ResearchHost;
   readonly #memoryCandidates: MemoryCandidateHost;
-  readonly #desktopHost: DesktopHost;
+  readonly #memoryContext: MemoryContextHost;
   readonly #lark: LarkService;
   readonly #browser: BrowserBackend;
   readonly #browserHandoff: BrowserHandoff;
@@ -154,7 +157,7 @@ export class WorkerService {
     this.#emitEnvelope = options.emit;
     this.#researchHost = new ResearchHost(options.emit);
     this.#memoryCandidates = new MemoryCandidateHost(options.emit);
-    this.#desktopHost = new DesktopHost(options.emit);
+    this.#memoryContext = new MemoryContextHost(options.emit);
     this.#lark = new LarkService({ environment: this.#environment });
     this.#workflowHost = new WorkflowHost(options.emit);
     this.#collaboration = new CollaborationService(
@@ -232,9 +235,10 @@ export class WorkerService {
           this.#workflowHost,
           sessionId,
           this.#collaboration,
-          this.#desktopHost,
           this.#lark,
           waitForBrowser,
+          this.#memoryContext,
+          this.#emitEnvelope,
         ));
   }
 
@@ -451,12 +455,17 @@ export class WorkerService {
         this.#memoryCandidates.receiveResult(request.payload);
         return response(request, "memory.candidate.received", { accepted: true });
       }
-      case "desktop.result": {
-        this.#desktopHost.receive(request.payload);
-        return response(request, "desktop.acknowledged", {
-          operationId: request.payload.operationId,
-          ok: true,
-        });
+      case "memory.context.resolved": {
+        const payload = request.payload;
+        if (
+          !payload ||
+          typeof payload !== "object" ||
+          Array.isArray(payload) ||
+          typeof payload.operationId !== "string"
+        )
+          throw new ProtocolValidationError("invalid memory context result", "invalid_payload");
+        this.#memoryContext.receiveResult(payload as unknown as MemoryContextResolvedPayload);
+        return response(request, "memory.context.received", { accepted: true });
       }
       case "browser.login.open": {
         const payload = request.payload;
@@ -612,6 +621,10 @@ export class WorkerService {
           sampleRateHz: payload.sampleRateHz,
           action: payload.action ?? "prompt",
           memoryContext: payload.memoryContext,
+          workspaceId: payload.workspaceId,
+          applicationId: payload.applicationId,
+          skillId: payload.skillId,
+          sessionCheckpoint: payload.sessionCheckpoint,
           chunks: [],
           audio: new AudioInput(),
           nextSequence: 0,
@@ -737,7 +750,7 @@ export class WorkerService {
     await Promise.allSettled(this.#operations);
     this.#researchHost.dispose();
     this.#memoryCandidates.dispose();
-    this.#desktopHost.dispose();
+    this.#memoryContext.dispose();
     this.#workflowHost.dispose();
     await this.#browser.dispose();
   }
@@ -802,7 +815,7 @@ export class WorkerService {
     };
     this.#experienceScopes.set(sessionId, {
       userId: EXPERIENCE_USER_ID,
-      workspaceId: experienceScopeId(extra.workspaceId) ?? experienceScopeId(extra.cwd),
+      workspaceId: experienceScopeId(extra.workspaceId) ?? workspaceScopeIdFromCwd(extra.cwd),
       applicationId: experienceScopeId(extra.applicationId),
       skillId: experienceScopeId(extra.skillId),
     });
@@ -896,31 +909,20 @@ function createConfiguredVoiceLoop(
   workflowHost: WorkflowHost,
   sessionId: string,
   collaboration: CollaborationService,
-  desktopHost: DesktopHost,
   lark: LarkService,
   waitForBrowser: BrowserUserWait,
+  memoryContextHost: MemoryContextHost,
+  emitEnvelope: (envelope: Envelope) => void,
 ): VoiceLoop {
-  const fixtureTranscript = environment.SEMI_OS_VOICE_FIXTURE_TRANSCRIPT?.trim();
-  // 按用户体验反馈切换默认 ASR；保留显式 Qwen 回退，不混用两家的参数。
-  const sttMode = environment.SEMI_OS_STT_PROVIDER?.trim() || "fun";
-  const apiKey = environment.DASHSCOPE_API_KEY?.trim();
-  if (!fixtureTranscript && !apiKey) {
-    throw new Error(
-      "voice provider is not configured; set DASHSCOPE_API_KEY in .env or SEMI_OS_VOICE_FIXTURE_TRANSCRIPT",
-    );
-  }
-  const websocketUrl = environment.SEMI_OS_DASHSCOPE_WEBSOCKET_URL?.trim();
-  const ttsVoice = environment.SEMI_OS_TTS_VOICE?.trim();
-  if (!fixtureTranscript && !ttsVoice) {
-    throw new Error(
-      "voice provider is not configured; set SEMI_OS_TTS_VOICE to a ready voice_id created for the configured CosyVoice model",
-    );
-  }
+  // 语音 Provider 不能在构造期抛错：缺少云凭证时降级为纯文字通道，
+  // 让 `voice.text.submit` 仍可运行，只在真正录音时由 STT 给出明确错误。
+  const { stt, tts } = selectVoiceProviders(environment);
   const approvals = new Map<string, ApprovalBinding>();
   let loop: VoiceLoop;
   const runtime = new PiAgentRuntime({
     systemPrompt: VOICE_SYSTEM_PROMPT,
     isolatedResources: true,
+    sessionDir: environment.SEMI_OS_PI_SESSION_DIR?.trim() || undefined,
     beforeToolExecution: (signal) => loop.waitForToolPreamble(signal),
     resolvePolicyDecision: async (tool, input, taskId, signal) => {
       const inputDigest = digestToolInput(input);
@@ -977,12 +979,10 @@ function createConfiguredVoiceLoop(
     additionalSkillPaths: [
       fileURLToPath(new URL("../../skills/research", import.meta.url)),
       fileURLToPath(new URL("../../skills/collaboration", import.meta.url)),
-      fileURLToPath(new URL("../../skills/desktop", import.meta.url)),
     ],
   });
   const registry = new ToolRegistry();
   registry.registerAll(createBrowserTools(browser, researchHost, waitForBrowser));
-  registry.registerAll(createDesktopTools(desktopHost));
   registry.registerAll(createLarkTools(lark));
   registry.registerAll(createWorkflowTools(workflowHost, sessionId, collaboration));
   loop = new VoiceLoop({
@@ -991,7 +991,6 @@ function createConfiguredVoiceLoop(
       platform: process.platform,
       capabilities: new Map([
         ["browser", { key: "browser", status: "available", observedAtMs: Date.now() }],
-        ["desktop", { key: "desktop", status: "available", observedAtMs: Date.now() }],
         [
           "cli.lark",
           {
@@ -1008,10 +1007,46 @@ function createConfiguredVoiceLoop(
     }),
     saveReport: (report, signal) => researchHost.report(report, signal),
     explicitSpeech: true,
-    stt: fixtureTranscript
-      ? new FakeSttProvider(fixtureTranscript)
-      : new DashScopeSttProvider({
-          apiKey: apiKey!,
+    resolveMemoryContext: (input, signal) => memoryContextHost.resolve(input, signal),
+    onSessionCheckpoint: (checkpoint) => {
+      emitEnvelope({
+        direction: "event",
+        protocolVersion: PROTOCOL_VERSION,
+        requestId: `req_cp_${randomUUID().replaceAll("-", "")}` as RequestId,
+        kind: "voice.session.checkpoint",
+        payload: toWirePayload(checkpoint),
+      });
+    },
+    stt,
+    tts,
+    emit,
+  });
+  return loop;
+}
+
+/**
+ * 根据环境变量选择语音 Provider。
+ *
+ * 这是无凭证降级策略的唯一落点：缺少 API Key 或 TTS 音色时不抛错，
+ * 而是返回 UnconfiguredSttProvider / DisabledTtsProvider，保证纯文字通道可用；
+ * fixture 与云凭证齐全时仍返回原 Fake / DashScope Provider。
+ */
+export function selectVoiceProviders(environment: NodeJS.ProcessEnv): {
+  stt: SttProvider;
+  tts: TtsProvider;
+} {
+  const fixtureTranscript = environment.SEMI_OS_VOICE_FIXTURE_TRANSCRIPT?.trim();
+  // 按用户体验反馈切换默认 ASR；保留显式 Qwen 回退，不混用两家的参数。
+  const sttMode = environment.SEMI_OS_STT_PROVIDER?.trim() || "fun";
+  const apiKey = environment.DASHSCOPE_API_KEY?.trim();
+  const websocketUrl = environment.SEMI_OS_DASHSCOPE_WEBSOCKET_URL?.trim();
+  const ttsVoice = environment.SEMI_OS_TTS_VOICE?.trim();
+
+  const stt = fixtureTranscript
+    ? new FakeSttProvider(fixtureTranscript)
+    : apiKey
+      ? new DashScopeSttProvider({
+          apiKey,
           websocketUrl,
           model:
             sttMode === "fun"
@@ -1028,19 +1063,22 @@ function createConfiguredVoiceLoop(
             .map((text) => text.trim())
             .filter(Boolean),
           vocabularyId: environment.SEMI_OS_FUN_STT_VOCABULARY_ID?.trim(),
-        }),
-    tts: fixtureTranscript
-      ? new FakeTtsProvider()
-      : new DashScopeTtsProvider({
+        })
+      : new UnconfiguredSttProvider();
+
+  const tts = fixtureTranscript
+    ? new FakeTtsProvider()
+    : apiKey && ttsVoice
+      ? new DashScopeTtsProvider({
           // WebKit 不保证支持 MP3 MSE；PCM 可在首个分片到达时排入播放，
           // 而不必等待整句合成结束。Provider 协议细节仍封装在 Adapter 内。
           format: environment.SEMI_OS_TTS_FORMAT === "mp3" ? "mp3" : "pcm",
-          apiKey: apiKey!,
+          apiKey,
           websocketUrl,
           model: environment.SEMI_OS_TTS_MODEL?.trim(),
-          voice: ttsVoice!,
-        }),
-    emit,
-  });
-  return loop;
+          voice: ttsVoice,
+        })
+      : new DisabledTtsProvider();
+
+  return { stt, tts };
 }

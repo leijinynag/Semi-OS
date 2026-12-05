@@ -16,6 +16,26 @@ fn request() -> Envelope {
     }
 }
 
+fn outbound_request(id: &str, kind: &str) -> Envelope {
+    Envelope::Request {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: RequestId(id.into()),
+        kind: kind.into(),
+        payload: json!({}),
+        context: empty_context(),
+    }
+}
+
+fn outbound_response(id: &str, kind: &str) -> Envelope {
+    Envelope::Response {
+        protocol_version: PROTOCOL_VERSION,
+        request_id: RequestId(id.into()),
+        kind: kind.into(),
+        payload: json!({}),
+        context: empty_context(),
+    }
+}
+
 fn temp_dir() -> PathBuf {
     let path = std::env::temp_dir().join(format!(
         "semi-os-rpc-{}-{}",
@@ -221,6 +241,138 @@ fn failed_enqueue_releases_receipt_and_invalid_ack_cannot_commit() {
         OutboundStatus::Sending
     );
     drop(handle);
+    drop(db);
+    drop(ledger);
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn memory_candidate_result_acknowledges_received_result() {
+    let directory = temp_dir();
+    let database = directory.join("receipts.sqlite");
+    let ledger = OutboundLedger::open(&database).unwrap();
+    let request = outbound_request("req_memory_fixture", "memory.candidate.result");
+    assert!(ledger.queue(&request).unwrap());
+    ledger.start(&request).unwrap();
+    ledger
+        .acknowledge(&outbound_response(
+            "req_memory_fixture",
+            "memory.candidate.received",
+        ))
+        .unwrap();
+    let db = Storage::open(&database).unwrap();
+    assert_eq!(
+        db.load_outbound_rpc("req_memory_fixture")
+            .unwrap()
+            .unwrap()
+            .status,
+        OutboundStatus::Acknowledged
+    );
+    drop(db);
+    drop(ledger);
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn memory_candidate_result_rejects_mismatched_first_ack() {
+    let directory = temp_dir();
+    let database = directory.join("receipts.sqlite");
+    let ledger = OutboundLedger::open(&database).unwrap();
+    let request = outbound_request("req_memory_fixture", "memory.candidate.result");
+    assert!(ledger.queue(&request).unwrap());
+    ledger.start(&request).unwrap();
+    assert!(ledger
+        .acknowledge(&outbound_response(
+            "req_memory_fixture",
+            "research.acknowledged",
+        ))
+        .is_err());
+    let db = Storage::open(&database).unwrap();
+    assert_eq!(
+        db.load_outbound_rpc("req_memory_fixture")
+            .unwrap()
+            .unwrap()
+            .status,
+        OutboundStatus::Sending
+    );
+    drop(db);
+    drop(ledger);
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn browser_login_open_allows_async_terminal_results_after_accepted() {
+    let directory = temp_dir();
+    let database = directory.join("receipts.sqlite");
+    let ledger = OutboundLedger::open(&database).unwrap();
+    let request = outbound_request("req_browser_login_fixture", "browser.login.open");
+    assert!(ledger.queue(&request).unwrap());
+    ledger.start(&request).unwrap();
+    ledger
+        .acknowledge(&outbound_response(
+            "req_browser_login_fixture",
+            "browser.login.accepted",
+        ))
+        .unwrap();
+    let db = Storage::open(&database).unwrap();
+    assert_eq!(
+        db.load_outbound_rpc("req_browser_login_fixture")
+            .unwrap()
+            .unwrap()
+            .status,
+        OutboundStatus::Acknowledged
+    );
+    ledger
+        .acknowledge(&outbound_response(
+            "req_browser_login_fixture",
+            "browser.login.opened",
+        ))
+        .unwrap();
+    ledger
+        .acknowledge(&outbound_response(
+            "req_browser_login_fixture",
+            "browser.login.failed",
+        ))
+        .unwrap();
+    drop(db);
+    drop(ledger);
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn browser_login_open_rejects_unrelated_or_skipped_terminal_results() {
+    let directory = temp_dir();
+    let database = directory.join("receipts.sqlite");
+    let ledger = OutboundLedger::open(&database).unwrap();
+    let request = outbound_request("req_browser_login_fixture", "browser.login.open");
+    assert!(ledger.queue(&request).unwrap());
+    ledger.start(&request).unwrap();
+    // 必须先收到 accepted，不能直接以终态结果作为首份确认。
+    assert!(ledger
+        .acknowledge(&outbound_response(
+            "req_browser_login_fixture",
+            "browser.login.opened",
+        ))
+        .is_err());
+    ledger
+        .acknowledge(&outbound_response(
+            "req_browser_login_fixture",
+            "browser.login.accepted",
+        ))
+        .unwrap();
+    for unrelated in ["workflow.run.result", "memory.candidate.received"] {
+        assert!(ledger
+            .acknowledge(&outbound_response("req_browser_login_fixture", unrelated,))
+            .is_err());
+    }
+    let db = Storage::open(&database).unwrap();
+    assert_eq!(
+        db.load_outbound_rpc("req_browser_login_fixture")
+            .unwrap()
+            .unwrap()
+            .status,
+        OutboundStatus::Acknowledged
+    );
     drop(db);
     drop(ledger);
     let _ = fs::remove_dir_all(directory);

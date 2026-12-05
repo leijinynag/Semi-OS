@@ -10,6 +10,7 @@ import {
   experienceCompletionStatus,
   persistVerifiedExperience,
   planVerifiedExperience,
+  workspaceScopeIdFromCwd,
   type ExperienceCompletionStatus,
   type ExperienceObservation,
   type ExperienceToolObservation,
@@ -39,6 +40,36 @@ function observation(
     summary: { taskId: "task_release", summary },
   };
 }
+
+test("workspaceScopeIdFromCwd matches the Rust workspace id vector", () => {
+  const path = "/Users/demo/Library/Application Support/com.semios.desktop/agent-workspace";
+  const expected = "ws_4e87baf7822c6910";
+  assert.equal(workspaceScopeIdFromCwd(path), expected);
+  assert.equal(workspaceScopeIdFromCwd(`${path}/`), expected);
+  assert.equal(workspaceScopeIdFromCwd("/repo/semi-os"), "/repo/semi-os");
+  assert.equal(workspaceScopeIdFromCwd("/"), "/");
+  assert.equal(workspaceScopeIdFromCwd("  "), undefined);
+  assert.equal(workspaceScopeIdFromCwd("a\u0000b"), undefined);
+});
+
+test("macOS space workspace still produces verified experience candidates", () => {
+  const workspaceId = workspaceScopeIdFromCwd(
+    "/Users/demo/Library/Application Support/com.semios.desktop/agent-workspace",
+  );
+  assert.equal(workspaceId, "ws_4e87baf7822c6910");
+  const candidates = planVerifiedExperience({
+    scope: { userId: "local", workspaceId },
+    tools: [verifiedTool],
+    completion: { taskId: "task_release", status: "completed" },
+    summary: { taskId: "task_release", summary: "打开资料页并核对标题" },
+  });
+  assert.deepEqual(candidates.map((candidate) => candidate.recordKind).sort(), [
+    "task_summary",
+    "verified_outcome",
+    "workflow_candidate",
+  ]);
+  assert.ok(candidates.every((candidate) => candidate.scope.workspaceId === "ws_4e87baf7822c6910"));
+});
 
 test("a verified workflow becomes reusable L3 and L5 candidates", () => {
   const candidates = planVerifiedExperience(observation([verifiedTool]));

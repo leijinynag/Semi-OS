@@ -179,9 +179,6 @@ cat <<NEXT
   1. 把 apps/desktop/src-tauri/tauri.conf.json 的
      bundle.macOS.signingIdentity 设为 "$IDENTITY_NAME"
   2. 清掉 ad-hoc 时期留下的 TCC 记录（身份变了，旧记录不再匹配）：
-       tccutil reset Accessibility dev.semios.desktop
-       tccutil reset ScreenCapture dev.semios.desktop
-       tccutil reset ListenEvent dev.semios.desktop
        tccutil reset Microphone dev.semios.desktop
   3. pnpm --filter @semi-os/desktop exec tauri build --debug
   4. 用 codesign -d -r- 确认指定要求里不再出现 cdhash（预期为
